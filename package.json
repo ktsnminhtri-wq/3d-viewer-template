@@ -15,7 +15,14 @@
     "deploy-model": "node --max-old-space-size=8192 ./scripts/deploy-current-model.mjs",
     "experimental:build": "node --max-old-space-size=8192 ./scripts/build-large-model-prototype.mjs",
     "experimental:preview": "node ./scripts/experimental-large-model-server.mjs",
-    "experimental:lan": "node ./scripts/experimental-large-model-server.mjs --lan"
+    "experimental:lan": "node ./scripts/experimental-large-model-server.mjs --lan",
+    "cloud:dev": "wrangler dev --local --persist-to .wrangler/state --env-file .env --var DEV_MODE:true",
+    "cloud:migrate:local": "wrangler d1 migrations apply architectural-model-jobs --local --persist-to .wrangler/state",
+    "cloud:migrate": "wrangler d1 migrations apply architectural-model-jobs --remote",
+    "cloud:deploy-api": "wrangler deploy",
+    "cloud:build-frontend": "node ./scripts/build-cloud-frontend.mjs",
+    "cloud:deploy-frontend": "node ./scripts/deploy-cloud-frontend.mjs",
+    "cloud-worker": "node --max-old-space-size=8192 ./scripts/cloud-worker.mjs"
   },
   "keywords": [],
   "author": "",
@@ -25,6 +32,7 @@
     "@gltf-transform/core": "^4.4.1",
     "@gltf-transform/extensions": "^4.4.1",
     "@gltf-transform/functions": "^4.4.1",
-    "sharp": "^0.35.3"
+    "sharp": "^0.35.3",
+    "wrangler": "^4.141.0"
   }
 }

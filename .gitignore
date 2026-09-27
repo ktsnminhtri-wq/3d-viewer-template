@@ -1,4 +1,9 @@
 node_modules/
+.env
+.dev.vars
+R2 api key.txt
+.wrangler/
+cloud-worker/jobs/
 logs/
 model-original.glb
 model-new.glb

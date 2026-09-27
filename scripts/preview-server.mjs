@@ -36,6 +36,12 @@ const VISUAL_FILES = [
   "lighting-config.json",
   "preview-lighting-studio.css",
   "preview-lighting-studio.js",
+  "cloud.html",
+  "cloud.css",
+  "cloud-config.js",
+  "cloud-app.js",
+  "view.html",
+  "view-project.js",
   "dist/current/model.glb",
   "dist/current/metadata.json",
 ];
@@ -51,6 +57,12 @@ const PUBLIC_ROOT_FILES = new Set([
   "lighting-config.json",
   "preview-lighting-studio.css",
   "preview-lighting-studio.js",
+  "cloud.html",
+  "cloud.css",
+  "cloud-config.js",
+  "cloud-app.js",
+  "view.html",
+  "view-project.js",
   "model.glb",
 ]);
 

@@ -205,6 +205,22 @@ Thanh công cụ có hai lựa chọn chính và một trạng thái theo bề m
 
 Double-click/double-tap được dành cho Face View thay vì focus đơn thuần. S Pen vẫn ưu tiên sketch và không kích hoạt Face View. `<model-viewer>` 4.0 không cung cấp public API để thay camera renderer thành `OrthographicCamera`, nên ISO và Face dùng near-orthographic FOV 1°; Perspective luôn dùng FOV thật. Trạng thái có thể kiểm tra bằng `window.__viewerViewMode.getState()`.
 
+## Che khuất stroke 3D
+
+Model và sketch được render trong hai WebGL canvas riêng, vì vậy overlay Three.js không thể đọc depth buffer nội bộ của `<model-viewer>`. `depthTest` của stroke chỉ có tác dụng với object trong sketch canvas, không thể tự che stroke phía sau công trình.
+
+Surface stroke mặc định dùng chế độ `normal`: khi camera ổn định, các điểm đại diện của stroke được chiếu ra màn hình rồi kiểm tra bằng `positionAndNormalFromPoint()`. Nếu hit của model gần camera hơn điểm stroke, điểm đó bị loại khỏi line strip; các đoạn nhìn thấy ở hai phía vẫn được render. `xray` chỉ tồn tại như chế độ debug nội bộ, không có UI và không phải mặc định.
+
+Để bảo vệ hiệu năng:
+
+- occlusion chỉ được đánh dấu dirty khi camera thay đổi, không có vòng `requestAnimationFrame` riêng khi idle;
+- model nhỏ có sampling throttle trong chuyển động và một lượt chính xác hơn sau khi dừng;
+- model nặng như 5towers tạm ẩn surface stroke trong lúc orbit, rồi sampling sau khi camera ổn định;
+- profile Mobile dùng ngân sách mẫu thấp hơn Balanced/High;
+- guide-plane stroke và guide visual giữ nguyên semantics hiển thị của Trace Plane, không bị đổi sang surface occlusion.
+
+Có thể xem thống kê nội bộ bằng `window.__sketchSpatialModel.getRendererState()`, gồm thời gian overlay render, số hit-test, thời gian occlusion, quality profile và việc model có dùng chính sách heavy-model hay không.
+
 ## Profile tối ưu viewer-safe
 
 Publisher phân loại model bằng primitive, node, mesh, material, accessor, số triangle trung bình trên primitive và tỷ lệ hình học lặp lại:
@@ -343,3 +359,182 @@ http://localhost:8100/?variant=production&quality=balanced&audit=1
 ```
 
 Route này chỉ đọc `dist/current/model.glb` và `metadata.json`; experimental viewer vẫn tách khỏi production viewer và không tham gia deploy.
+
+## Cloud MVP: R2 + Windows processing worker
+
+Cloud MVP được bổ sung như một adapter độc lập; pipeline local hiện tại và `publisher-core` không bị thay thế. Luồng cloud là:
+
+```text
+cloud.html
+  -> URL upload có chữ ký tạm thời
+  -> Cloudflare R2 (source GLB)
+  -> D1 job: QUEUED
+  -> Windows worker trên laptop claim job
+  -> publisher-core trong workspace riêng
+  -> R2 (model.glb + metadata.json đã validate)
+  -> D1 job: READY
+  -> viewer hiện tại tải model qua Cloud API
+```
+
+D1 chỉ giữ project/job nhỏ và cho phép claim job nguyên tử; GLB không đi vào D1, GitHub hay Git. Cloudflare Worker không xử lý geometry. Laptop vẫn là máy xử lý duy nhất của MVP này.
+
+### Project Dashboard MVP
+
+`cloud.html` là dashboard không cần framework. Danh sách chỉ gồm các project được tạo trên trình duyệt hiện tại: `projectId` và edit token được giữ trong `localStorage`, sau đó gửi tới endpoint list để API xác minh. Edit token không xuất hiện trong URL chia sẻ.
+
+Mỗi project có tên, ngày tạo/cập nhật, trạng thái job mới nhất, tên source và `current_job_id` của artifact READY đang hoạt động. Trang chi tiết cho phép chọn GLB, hiển thị tiến độ upload thật bằng `XMLHttpRequest`, tự poll `QUEUED -> PROCESSING -> READY`, mở viewer hiện tại và sao chép link chỉ-xem.
+
+Các endpoint trình duyệt:
+
+```text
+POST /api/projects                         tạo project
+POST /api/projects/list                    liệt kê project đã xác minh bằng edit token
+GET  /api/projects/:projectId              trạng thái/detail public-by-link
+POST /api/projects/:projectId/uploads      tạo URL PUT trực tiếp có thời hạn
+POST /api/projects/:projectId/queue        tạo job sau khi upload xong
+GET  /api/projects/:projectId/model        stream artifact READY hiện tại
+GET  /api/projects/:projectId/metadata     metadata của artifact READY hiện tại
+```
+
+`view.html?project=<projectId>` là link chia sẻ viewer-only. Trang này kiểm tra project READY rồi chuyển sang production viewer với URL model của Cloud API; không sao chép renderer hoặc sketch code. Source GLB và object key không được trả về cho UI công khai.
+
+Khi thay model, `current_job_id` cũ không đổi trong lúc job mới QUEUED/PROCESSING. Chỉ callback READY đã xác minh metadata, SHA và R2 object mới chuyển con trỏ này. Job FAILED chỉ cập nhật trạng thái mới nhất; viewer tiếp tục phục vụ artifact READY trước đó.
+
+### Vòng đời job và an toàn dữ liệu
+
+Job chỉ dùng bốn trạng thái `QUEUED`, `PROCESSING`, `READY`, `FAILED`. Claim sử dụng một câu lệnh D1 atomic và lease 20 phút. Worker heartbeat mỗi phút; nếu laptop/process tắt đột ngột, lease hết hạn và job có thể được claim lại sau khi worker chạy lại. Nếu worker chủ động nhận được lỗi publisher, job chuyển sang `FAILED` với thông báo đọc được.
+
+R2 lưu dữ liệu theo cấu trúc:
+
+```text
+projects/<projectId>/source/source.glb
+projects/<projectId>/current/<jobId>/model.glb
+projects/<projectId>/current/<jobId>/metadata.json
+```
+
+Output dùng đường dẫn bất biến theo `jobId`. D1 chỉ chuyển `current_job_id` sau khi cả model và metadata tồn tại, SHA khớp và `validation.passed=true`; vì vậy một lần xử lý/upload lỗi không làm mất artifact READY trước đó. Source được tải vào `cloud-worker/jobs/<jobId>/source.glb`, hash trước và sau publish, và không bị publisher sửa. Mỗi job có `logs/worker.log`. Thư mục này, `.env`, `.dev.vars` và `.wrangler` đều bị loại khỏi Git.
+
+### Chạy local development
+
+Một lần duy nhất:
+
+```powershell
+Copy-Item .env.example .env
+npm install
+```
+
+Trong `.env`, đặt ít nhất:
+
+```dotenv
+CLOUD_API_URL=http://localhost:8787
+CLOUD_WORKER_TOKEN=<chuỗi-ngẫu-nhiên-dài>
+CLOUD_POLL_INTERVAL_MS=15000
+DEV_MODE=true
+```
+
+Mở ba terminal:
+
+```powershell
+# Một lần cho database local, và mỗi khi có migration mới
+npm run cloud:migrate:local
+
+# Terminal 1: Cloudflare Worker + D1/R2 local
+npm run cloud:dev
+
+# Terminal 2: viewer và trang upload trong safe static allowlist
+npm run preview -- --no-open
+
+# Terminal 3: worker xử lý trên laptop
+npm run cloud-worker
+```
+
+Sau đó mở dashboard:
+
+```text
+http://localhost:8000/cloud.html?api=http://localhost:8787
+```
+
+Nhấn **Tạo dự án**, nhập tên, chọn `.glb`, nhấn **Tải lên và xử lý**, chờ `QUEUED -> PROCESSING -> READY`, rồi nhấn **Mở Viewer**. Để kiểm tra offline, tắt Terminal 3 trước khi upload: project hiển thị **Đang chờ máy xử lý** và job giữ `QUEUED`. Chạy lại `npm run cloud-worker`; job sẽ được xử lý bình thường. `START_CLOUD_WORKER.bat` là launcher Windows giữ console mở và hiển thị tiến trình; `Ctrl+C` dùng để dừng.
+
+Chế độ local dùng endpoint upload giả lập trên Wrangler để kiểm thử, nên file có thể đi qua Worker local. Production luôn dùng presigned URL và upload thẳng từ browser tới R2, không proxy GLB lớn qua Worker edge.
+
+### Thiết lập Cloudflare thủ công
+
+1. Trong **R2 Object Storage**, tạo bucket private tên `architectural-models`. Không cần bật Public Development URL và không cần public bucket.
+2. Trong **R2 -> Manage R2 API Tokens**, tạo token kiểu S3 với quyền **Object Read & Write**, giới hạn đúng bucket `architectural-models`. Sao chép ngay `Access Key ID` và `Secret Access Key`; secret chỉ hiện một lần. Sao chép thêm **Account ID** và endpoint S3 dạng `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`.
+3. Trong **D1**, tạo database tên `architectural-model-jobs`. Sao chép Database ID vào `database_id` trong `wrangler.jsonc`.
+4. Trong R2 bucket, cấu hình CORS cho các origin frontend, methods `GET`, `PUT`, `HEAD`, headers `Content-Type`, thời gian cache tùy chọn 3600 giây. CORS là bắt buộc cho browser PUT trực tiếp; model READY được Cloud API stream từ private R2 binding.
+5. Thay `R2_ACCOUNT_ID`, `R2_ENDPOINT`, `R2_BUCKET`, `ALLOWED_ORIGINS` trong `wrangler.jsonc`. Không đặt secret vào `cloud-config.js` hay bất kỳ JavaScript frontend nào.
+6. Tạo ba Worker secret bằng Wrangler: `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `CLOUD_WORKER_TOKEN`. Giá trị `CLOUD_WORKER_TOKEN` phải giống token trong `.env` của laptop.
+7. Áp dụng migration rồi deploy API khi đã sẵn sàng (sprint này không tự deploy):
+
+```powershell
+npm run cloud:migrate
+npx wrangler secret put R2_ACCESS_KEY_ID
+npx wrangler secret put R2_SECRET_ACCESS_KEY
+npx wrangler secret put CLOUD_WORKER_TOKEN
+npm run cloud:deploy-api
+```
+
+8. Sao chép URL Worker, ví dụ `https://architectural-model-cloud-mvp.<subdomain>.workers.dev`, vào `CLOUD_API_URL` trong `.env` và `apiBaseUrl` trong `cloud-config.js`. Đây là URL duy nhất frontend cần biết; access key R2 không bao giờ được đưa vào browser.
+
+Các biến `.env.example` đầy đủ:
+
+- `CLOUD_API_URL`: Cloud API mà laptop worker gọi.
+- `CLOUD_WORKER_TOKEN`: bearer token riêng giữa laptop và Cloud API.
+- `CLOUD_POLL_INTERVAL_MS`: chu kỳ poll, mặc định/khuyến nghị 15000 ms.
+- `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_ENDPOINT`: dùng cho Wrangler local và cấu hình/secrets Cloudflare; production secrets phải được đặt bằng `wrangler secret put`.
+- `ALLOWED_ORIGINS`: danh sách origin frontend, phân cách bằng dấu phẩy.
+- `VIEWER_BASE_URL`: URL viewer tham khảo cho môi trường cloud.
+- `DEV_MODE=true`: chỉ dùng local; không đặt thành true ở production.
+
+### Link chia sẻ và trạng thái laptop
+
+Link chia sẻ viewer-only có dạng:
+
+```text
+https://ktsnminhtri-wq.github.io/3d-viewer-template/view.html?project=<projectId>
+```
+
+Project ID là capability public-by-link và người nhận không cần đăng nhập. Edit token chỉ nằm trong `localStorage` của trình duyệt đã tạo project, không xuất hiện trong link. Khi READY, nút **Mở Viewer** dùng viewer hiện tại với model URL từ Cloud API. Nếu laptop tắt, upload vẫn tạo job `QUEUED`; không có tối ưu nào xảy ra cho tới khi laptop và `npm run cloud-worker` hoạt động lại.
+
+### Frontend production trên Cloudflare
+
+Dashboard và share viewer production chạy bằng Cloudflare Workers Static Assets (nền tảng Cloudflare Pages mới) tại:
+
+```text
+https://app.tri-labs.com/
+```
+
+Các route chính:
+
+```text
+https://app.tri-labs.com/                              dashboard
+https://app.tri-labs.com/cloud.html                   dashboard alias
+https://app.tri-labs.com/view.html?project=<id>       share viewer-only
+https://app.tri-labs.com/viewer.html?model=<url>      viewer hiện tại
+```
+
+Build production dùng allowlist trong `scripts/build-cloud-frontend.mjs`. Nó tạo `dist/cloud-pages`, đưa `cloud.html` thành trang root, giữ viewer hiện tại ở `viewer.html`, và không chép `.env`, source/optimized GLB, metadata nội bộ, Wrangler config hay package files. `cloud-config.js` được tạo riêng cho bundle với production API và không chứa secret.
+
+Deploy frontend độc lập với publish model, Cloud API và GitHub:
+
+```powershell
+npm run cloud:build-frontend
+npm run cloud:deploy-frontend
+```
+
+`wrangler.frontend.jsonc` chỉ cấu hình static assets và custom domain `app.tri-labs.com`. GitHub Pages cũ vẫn được giữ nguyên; frontend cloud không cần commit hoặc Git push để deploy. `ALLOWED_ORIGINS` của API và R2 CORS giữ localhost, GitHub Pages cũ và thêm chính xác `https://app.tri-labs.com`; không dùng wildcard.
+
+Luồng production hằng ngày:
+
+```text
+Mở https://app.tri-labs.com/
+→ tạo/chọn project
+→ upload GLB
+→ chạy START_CLOUD_WORKER.bat trên laptop
+→ chờ READY
+→ mở Viewer hoặc sao chép share link
+```
+
+MVP chưa phải worker 24/7: muốn xử lý liên tục trong tương lai cần chuyển cùng contract job/publisher sang máy Windows luôn bật, VM/container có đủ RAM và codec, hoặc một dịch vụ compute riêng. Việc đó không yêu cầu thay storage model hay frontend, nhưng phải bổ sung quản lý retry/dead-letter, monitoring, quotas và secret rotation.

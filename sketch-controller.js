@@ -9,6 +9,23 @@ import {
 } from "./sketch-spatial-model.js";
 import { getViewerQualityState } from "./viewer-quality.js";
 
+const STROKE_VISIBILITY_MODES = Object.freeze({
+  NORMAL: "normal",
+  XRAY: "xray",
+});
+
+const OCCLUSION_PROFILES = Object.freeze({
+  high: Object.freeze({
+    sampleStride: 1, movingMaxTests: 32, settledMaxTests: 96, throttleMs: 100, settleMs: 180,
+  }),
+  balanced: Object.freeze({
+    sampleStride: 2, movingMaxTests: 12, settledMaxTests: 48, throttleMs: 180, settleMs: 320,
+  }),
+  mobile: Object.freeze({
+    sampleStride: 4, movingMaxTests: 0, settledMaxTests: 24, throttleMs: 320, settleMs: 500,
+  }),
+});
+
 const modelViewer = document.querySelector("#modelViewer");
 const viewerShell = document.querySelector("#viewerShell");
 
@@ -204,8 +221,42 @@ if (modelViewer && viewerShell) {
   let surfaceOffset = 0.00002;
   let renderRequested = false;
   let overlayWasRendered = false;
+  let sketchRenderingEnabled = true;
+  let strokeVisibilityMode = STROKE_VISIBILITY_MODES.NORMAL;
+  let occlusionDirty = false;
+  let occlusionTimer = null;
+  let occlusionSettleTimer = null;
+  let lastOcclusionUpdateAt = 0;
   let lastProjectionError = null;
   let maximumProjectionError = 0;
+  const renderMetrics = {
+    frames: 0,
+    totalMs: 0,
+    maximumMs: 0,
+    calls: 0,
+  };
+  const occlusionMetrics = {
+    updates: 0,
+    totalMs: 0,
+    maximumMs: 0,
+    lastMs: 0,
+    totalTests: 0,
+    lastTests: 0,
+    lastVisiblePoints: 0,
+    lastHiddenPoints: 0,
+    skippedPlaneStrokes: 0,
+    profile: "balanced",
+    sampleStride: 2,
+    throttleMs: 110,
+    phase: "settled",
+    testBudget: 0,
+    heavyModel: false,
+    hiddenDuringMotion: false,
+  };
+  const occlusionPoint = new THREE.Vector3();
+  const occlusionWorldPoint = new THREE.Vector3();
+  const occlusionCameraPoint = new THREE.Vector3();
+  const occlusionHitPoint = new THREE.Vector3();
   const tracePlaneOffsets = new Map();
   const constraintHint = debugPanel.querySelector("[data-constraint-hint]");
   const suppressedTouchIds = new Set();
@@ -647,6 +698,7 @@ if (modelViewer && viewerShell) {
     });
     const capacity = 128;
     const positions = new Float32Array(capacity * 3);
+    const resolvedPositions = new Float32Array(capacity * 3);
     const geometry = new THREE.BufferGeometry();
     const attribute = new THREE.BufferAttribute(positions, 3);
     attribute.setUsage(THREE.DynamicDrawUsage);
@@ -660,6 +712,8 @@ if (modelViewer && viewerShell) {
     strokeRenderStates.set(stroke.id, {
       capacity,
       positions,
+      resolvedPositions,
+      visibility: new Uint8Array(capacity).fill(1),
       attribute,
       geometry,
       line,
@@ -695,10 +749,16 @@ if (modelViewer && viewerShell) {
 
     const positions = new Float32Array(capacity * 3);
     positions.set(renderState.positions);
+    const resolvedPositions = new Float32Array(capacity * 3);
+    resolvedPositions.set(renderState.resolvedPositions);
+    const visibility = new Uint8Array(capacity);
+    visibility.set(renderState.visibility);
     const attribute = new THREE.BufferAttribute(positions, 3);
     attribute.setUsage(THREE.DynamicDrawUsage);
     renderState.capacity = capacity;
     renderState.positions = positions;
+    renderState.resolvedPositions = resolvedPositions;
+    renderState.visibility = visibility;
     renderState.attribute = attribute;
     renderState.geometry.setAttribute("position", attribute);
   }
@@ -711,9 +771,13 @@ if (modelViewer && viewerShell) {
     });
     const renderState = getStrokeRenderState(stroke);
     const target = index * 3;
+    renderState.resolvedPositions[target] = position.x;
+    renderState.resolvedPositions[target + 1] = position.y;
+    renderState.resolvedPositions[target + 2] = position.z;
     renderState.positions[target] = position.x;
     renderState.positions[target + 1] = position.y;
     renderState.positions[target + 2] = position.z;
+    renderState.visibility[index] = 1;
   }
 
   function updateStrokeDrawRange(stroke) {
@@ -736,6 +800,7 @@ if (modelViewer && viewerShell) {
       writeStrokePoint(stroke, index);
     }
     updateStrokeDrawRange(stroke);
+    markOcclusionDirty({ immediate: true });
   }
 
   function refreshStrokesForReference(referenceType, referenceId) {
@@ -791,7 +856,306 @@ if (modelViewer && viewerShell) {
     return true;
   }
 
+  function occlusionPolicy() {
+    const quality = getViewerQualityState();
+    const profile = OCCLUSION_PROFILES[quality.selectedProfile]
+      || OCCLUSION_PROFILES.balanced;
+    const model = quality.model;
+    const heavyModel = Boolean(model) && (
+      model.renderedTriangles >= 1_500_000
+      || model.drawCalls >= 4_000
+      || model.primitives >= 4_000
+    );
+    if (!heavyModel) return { ...profile, heavyModel, hideDuringMotion: false };
+    const settledMaxTests = quality.selectedProfile === "high"
+      ? 24
+      : quality.selectedProfile === "mobile"
+        ? 8
+        : 12;
+    return {
+      ...profile,
+      movingMaxTests: 0,
+      settledMaxTests,
+      heavyModel,
+      hideDuringMotion: true,
+    };
+  }
+
+  function setRenderedPointVisibility(renderState, index, visible) {
+    const next = visible ? 1 : 0;
+    if (renderState.visibility[index] === next) return false;
+    renderState.visibility[index] = next;
+    const target = index * 3;
+    if (visible) {
+      renderState.positions[target] = renderState.resolvedPositions[target];
+      renderState.positions[target + 1] = renderState.resolvedPositions[target + 1];
+      renderState.positions[target + 2] = renderState.resolvedPositions[target + 2];
+    } else {
+      // A non-finite vertex breaks THREE.Line at this point, allowing visible
+      // runs on either side of an occluded run without creating new objects.
+      renderState.positions[target] = Number.NaN;
+      renderState.positions[target + 1] = Number.NaN;
+      renderState.positions[target + 2] = Number.NaN;
+    }
+    return true;
+  }
+
+  function restoreStrokeVisibility(stroke) {
+    const renderState = getStrokeRenderState(stroke);
+    let changed = false;
+    for (let index = 0; index < stroke.points.length; index += 1) {
+      changed = setRenderedPointVisibility(renderState, index, true) || changed;
+    }
+    if (changed) renderState.attribute.needsUpdate = true;
+    renderState.line.visible = isStrokeReferenceVisible(stroke, references);
+  }
+
+  function pointIsVisibleFromCamera(renderState, index, rect, tolerance) {
+    const source = index * 3;
+    occlusionPoint.set(
+      renderState.resolvedPositions[source],
+      renderState.resolvedPositions[source + 1],
+      renderState.resolvedPositions[source + 2],
+    );
+    occlusionWorldPoint.copy(occlusionPoint);
+    targetRoot.localToWorld(occlusionWorldPoint);
+    const strokeDistance = camera.position.distanceTo(occlusionWorldPoint);
+    occlusionCameraPoint.copy(occlusionWorldPoint).project(camera);
+    if (
+      !Number.isFinite(occlusionCameraPoint.x)
+      || !Number.isFinite(occlusionCameraPoint.y)
+      || !Number.isFinite(occlusionCameraPoint.z)
+      || occlusionCameraPoint.z < -1
+      || occlusionCameraPoint.z > 1
+      || Math.abs(occlusionCameraPoint.x) > 1.02
+      || Math.abs(occlusionCameraPoint.y) > 1.02
+    ) {
+      return false;
+    }
+
+    const clientX = rect.left + (occlusionCameraPoint.x + 1) * rect.width / 2;
+    const clientY = rect.top + (1 - occlusionCameraPoint.y) * rect.height / 2;
+    const hit = hitTest({ clientX, clientY });
+    if (!hit?.position) return true;
+
+    occlusionHitPoint.set(hit.position.x, hit.position.y, hit.position.z);
+    targetRoot.localToWorld(occlusionHitPoint);
+    const hitDistance = camera.position.distanceTo(occlusionHitPoint);
+    return hitDistance + tolerance >= strokeDistance;
+  }
+
+  function updateSurfaceStrokeOcclusion(stroke, stride, rect, tolerance, wholeStroke = false) {
+    const renderState = getStrokeRenderState(stroke);
+    const pointCount = stroke.points.length;
+    if (!pointCount) return { tests: 0, visiblePoints: 0, hiddenPoints: 0 };
+
+    const sampleIndices = [];
+    const sampleVisibility = [];
+    if (wholeStroke) {
+      sampleIndices.push(Math.floor((pointCount - 1) / 2));
+    } else {
+      for (let index = 0; index < pointCount; index += stride) sampleIndices.push(index);
+      if (sampleIndices.at(-1) !== pointCount - 1) sampleIndices.push(pointCount - 1);
+    }
+    for (const index of sampleIndices) {
+      sampleVisibility.push(pointIsVisibleFromCamera(renderState, index, rect, tolerance));
+    }
+
+    const visibility = new Uint8Array(pointCount);
+    if (wholeStroke || sampleIndices.length === 1) {
+      visibility.fill(sampleVisibility[0] ? 1 : 0);
+    } else {
+      for (let sample = 0; sample < sampleIndices.length - 1; sample += 1) {
+        const start = sampleIndices[sample];
+        const end = sampleIndices[sample + 1];
+        const startVisible = sampleVisibility[sample];
+        const endVisible = sampleVisibility[sample + 1];
+        const split = (start + end) / 2;
+        for (let index = start; index <= end; index += 1) {
+          visibility[index] = (index <= split ? startVisible : endVisible) ? 1 : 0;
+        }
+      }
+    }
+
+    let changed = false;
+    let visiblePoints = 0;
+    for (let index = 0; index < pointCount; index += 1) {
+      const visible = visibility[index] === 1;
+      if (visible) visiblePoints += 1;
+      changed = setRenderedPointVisibility(renderState, index, visible) || changed;
+    }
+    if (changed) renderState.attribute.needsUpdate = true;
+    renderState.line.visible = visiblePoints > 1;
+    return {
+      tests: sampleIndices.length,
+      visiblePoints,
+      hiddenPoints: pointCount - visiblePoints,
+    };
+  }
+
+  function recomputeStrokeOcclusion({ force = false, settled = false } = {}) {
+    if (!sketchRenderingEnabled || (!force && !occlusionDirty)) return false;
+    occlusionDirty = false;
+    if (!syncCamera()) return false;
+
+    const startedAt = performance.now();
+    const profile = occlusionPolicy();
+    const surfaceStrokes = strokes.filter((stroke) => (
+      stroke.referenceType === REFERENCE_TYPES.SURFACE && stroke.points.length > 0
+    ));
+    const totalPoints = surfaceStrokes.reduce((sum, stroke) => sum + stroke.points.length, 0);
+    const testBudget = settled ? profile.settledMaxTests : profile.movingMaxTests;
+    const wholeStroke = testBudget < surfaceStrokes.length * 2;
+    const stride = Math.max(
+      profile.sampleStride,
+      Math.ceil(totalPoints / Math.max(1, testBudget)),
+    );
+    const rect = viewerShell.getBoundingClientRect();
+    const tolerance = Math.max(surfaceOffset * 4, modelDiagonal * 0.00001);
+    let tests = 0;
+    let visiblePoints = 0;
+    let hiddenPoints = 0;
+    let skippedPlaneStrokes = 0;
+
+    for (const stroke of strokes) {
+      if (stroke.referenceType !== REFERENCE_TYPES.SURFACE) {
+        // Trace-plane strokes and guide geometry intentionally retain their
+        // existing reference-plane visibility semantics.
+        restoreStrokeVisibility(stroke);
+        skippedPlaneStrokes += 1;
+        continue;
+      }
+      if (strokeVisibilityMode === STROKE_VISIBILITY_MODES.XRAY) {
+        restoreStrokeVisibility(stroke);
+        visiblePoints += stroke.points.length;
+        continue;
+      }
+      const result = updateSurfaceStrokeOcclusion(
+        stroke,
+        stride,
+        rect,
+        tolerance,
+        wholeStroke,
+      );
+      tests += result.tests;
+      visiblePoints += result.visiblePoints;
+      hiddenPoints += result.hiddenPoints;
+    }
+
+    const elapsed = performance.now() - startedAt;
+    lastOcclusionUpdateAt = performance.now();
+    occlusionMetrics.updates += 1;
+    occlusionMetrics.totalMs += elapsed;
+    occlusionMetrics.maximumMs = Math.max(occlusionMetrics.maximumMs, elapsed);
+    occlusionMetrics.lastMs = elapsed;
+    occlusionMetrics.totalTests += tests;
+    occlusionMetrics.lastTests = tests;
+    occlusionMetrics.lastVisiblePoints = visiblePoints;
+    occlusionMetrics.lastHiddenPoints = hiddenPoints;
+    occlusionMetrics.skippedPlaneStrokes = skippedPlaneStrokes;
+    occlusionMetrics.profile = getViewerQualityState().selectedProfile;
+    occlusionMetrics.sampleStride = stride;
+    occlusionMetrics.throttleMs = profile.throttleMs;
+    occlusionMetrics.phase = settled ? "settled" : "moving";
+    occlusionMetrics.testBudget = testBudget;
+    occlusionMetrics.heavyModel = profile.heavyModel;
+    occlusionMetrics.hiddenDuringMotion = profile.hideDuringMotion;
+    canvas.dataset.strokeVisibilityMode = strokeVisibilityMode;
+    canvas.dataset.occlusionTests = String(tests);
+    canvas.dataset.occlusionMs = elapsed.toFixed(2);
+    requestRender();
+    return true;
+  }
+
+  function clearOcclusionTimers() {
+    if (occlusionTimer !== null) clearTimeout(occlusionTimer);
+    if (occlusionSettleTimer !== null) clearTimeout(occlusionSettleTimer);
+    occlusionTimer = null;
+    occlusionSettleTimer = null;
+  }
+
+  function markOcclusionDirty({ immediate = false } = {}) {
+    if (!sketchRenderingEnabled || strokeVisibilityMode !== STROKE_VISIBILITY_MODES.NORMAL) {
+      return;
+    }
+    const hasSurfaceStroke = strokes.some((stroke) => (
+      stroke.referenceType === REFERENCE_TYPES.SURFACE && stroke.points.length > 0
+    ));
+    if (!hasSurfaceStroke) {
+      occlusionDirty = false;
+      return;
+    }
+    occlusionDirty = true;
+    const profile = occlusionPolicy();
+    if (!immediate && profile.hideDuringMotion) {
+      for (const stroke of strokes) {
+        if (stroke.referenceType === REFERENCE_TYPES.SURFACE) {
+          getStrokeRenderState(stroke).line.visible = false;
+        }
+      }
+      requestRender();
+    }
+    if ((immediate || profile.movingMaxTests > 0) && occlusionTimer === null) {
+      const elapsed = performance.now() - lastOcclusionUpdateAt;
+      const delay = immediate ? 0 : Math.max(0, profile.throttleMs - elapsed);
+      occlusionTimer = setTimeout(() => {
+        occlusionTimer = null;
+        recomputeStrokeOcclusion({ settled: immediate });
+      }, delay);
+    }
+    if (!immediate) {
+      if (occlusionSettleTimer !== null) clearTimeout(occlusionSettleTimer);
+      occlusionSettleTimer = setTimeout(() => {
+        occlusionSettleTimer = null;
+        occlusionDirty = true;
+        recomputeStrokeOcclusion({ settled: true });
+      }, profile.settleMs);
+    }
+  }
+
+  function setStrokeVisibilityMode(mode) {
+    if (!Object.values(STROKE_VISIBILITY_MODES).includes(mode)) return false;
+    strokeVisibilityMode = mode;
+    clearOcclusionTimers();
+    if (mode === STROKE_VISIBILITY_MODES.XRAY) {
+      for (const stroke of strokes) restoreStrokeVisibility(stroke);
+      requestRender();
+    } else {
+      markOcclusionDirty({ immediate: true });
+    }
+    return true;
+  }
+
+  function setSketchRenderingEnabled(enabled) {
+    sketchRenderingEnabled = Boolean(enabled);
+    canvas.hidden = !sketchRenderingEnabled;
+    clearOcclusionTimers();
+    if (!sketchRenderingEnabled) {
+      renderer.clear();
+      overlayWasRendered = false;
+      return;
+    }
+    markOcclusionDirty({ immediate: true });
+    requestRender();
+  }
+
+  function resetPerformanceMetrics() {
+    Object.assign(renderMetrics, { frames: 0, totalMs: 0, maximumMs: 0, calls: 0 });
+    Object.assign(occlusionMetrics, {
+      updates: 0,
+      totalMs: 0,
+      maximumMs: 0,
+      lastMs: 0,
+      totalTests: 0,
+      lastTests: 0,
+      lastVisiblePoints: 0,
+      lastHiddenPoints: 0,
+      skippedPlaneStrokes: 0,
+    });
+  }
+
   function hasVisibleOverlayContent() {
+    if (!sketchRenderingEnabled) return false;
     if (activeStroke || strokeRenderStates.size || guideDraftLine.visible) return true;
     for (const mesh of guideVisuals.values()) {
       if (mesh.visible) return true;
@@ -808,7 +1172,13 @@ if (modelViewer && viewerShell) {
       return;
     }
     if (syncCamera()) {
+      const startedAt = performance.now();
       renderer.render(scene, camera);
+      const elapsed = performance.now() - startedAt;
+      renderMetrics.frames += 1;
+      renderMetrics.totalMs += elapsed;
+      renderMetrics.maximumMs = Math.max(renderMetrics.maximumMs, elapsed);
+      renderMetrics.calls += renderer.info.render.calls;
       overlayWasRendered = true;
     }
     if (
@@ -1167,7 +1537,53 @@ if (modelViewer && viewerShell) {
       disposeStroke(stroke);
       canvas.dataset.localTestPoints = "0";
     }
+    markOcclusionDirty({ immediate: true });
     requestRender();
+  }
+
+  function addBenchmarkSurfaceStrokes(requestedCount = 1) {
+    if (!(["localhost", "127.0.0.1"].includes(location.hostname))) return 0;
+    const count = Math.max(0, Math.min(24, Math.floor(Number(requestedCount) || 0)));
+    const rect = viewerShell.getBoundingClientRect();
+    let created = 0;
+    for (let strokeIndex = 0; strokeIndex < count; strokeIndex += 1) {
+      const stroke = createSurfaceStroke();
+      const row = strokeIndex % 8;
+      const band = Math.floor(strokeIndex / 8);
+      const rowOffsets = [0, 0.05, -0.05, 0.1, -0.1, 0.15, -0.15, 0.2];
+      const yBase = 0.5 + rowOffsets[row];
+      for (let index = 0; index <= 28; index += 1) {
+        const progress = index / 28;
+        const sample = {
+          clientX: rect.left + rect.width * (0.32 + progress * 0.36),
+          clientY: rect.top + rect.height * (
+            yBase + Math.sin(progress * Math.PI * 2 + band) * 0.012
+          ),
+        };
+        const hit = hitTest(sample);
+        if (!hit) continue;
+        appendStrokePoint(stroke, {
+          position: pointValue(hit.position),
+          normal: pointValue(hit.normal),
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          timestamp: performance.now(),
+        });
+      }
+      if (stroke.points.length >= 2) {
+        strokes.push(stroke);
+        created += 1;
+      } else {
+        disposeStroke(stroke);
+      }
+    }
+    lastStrokePointCount = strokes.at(-1)?.points.length ?? 0;
+    updatePointCount();
+    updateActionState();
+    markOcclusionDirty({ immediate: true });
+    requestRender();
+    return created;
   }
 
   function addLocalGuideTest() {
@@ -1527,6 +1943,7 @@ if (modelViewer && viewerShell) {
     debug.penActive.textContent = "no";
     updatePointCount();
     updateActionState();
+    markOcclusionDirty({ immediate: true });
     requestRender();
   }
 
@@ -1614,6 +2031,10 @@ if (modelViewer && viewerShell) {
   undoButton.addEventListener("click", () => {
     const stroke = strokes.pop();
     if (stroke) disposeStroke(stroke);
+    if (!strokes.some((candidate) => candidate.referenceType === REFERENCE_TYPES.SURFACE)) {
+      clearOcclusionTimers();
+      occlusionDirty = false;
+    }
     lastStrokePointCount = strokes.at(-1)?.points.length ?? 0;
     updatePointCount();
     updateActionState();
@@ -1623,6 +2044,8 @@ if (modelViewer && viewerShell) {
   clearButton.addEventListener("click", () => {
     for (const stroke of strokes) disposeStroke(stroke);
     strokes.length = 0;
+    clearOcclusionTimers();
+    occlusionDirty = false;
     if (activeStroke) disposeStroke(activeStroke);
     activeStroke = null;
     activePenId = null;
@@ -1674,7 +2097,10 @@ if (modelViewer && viewerShell) {
   modelViewer.addEventListener("pointercancel", onPointerEnd, { capture: true });
   modelViewer.addEventListener("lostpointercapture", onPointerEnd, { capture: true });
   modelViewer.addEventListener("camera-change", () => {
-    if (hasVisibleOverlayContent()) requestRender();
+    if (hasVisibleOverlayContent()) {
+      markOcclusionDirty();
+      requestRender();
+    }
   });
   modelViewer.addEventListener("load", () => {
     updateSurfaceOffset();
@@ -1690,7 +2116,13 @@ if (modelViewer && viewerShell) {
   const resizeObserver = new ResizeObserver(resizeRenderer);
   resizeObserver.observe(viewerShell);
   window.addEventListener("resize", resizeRenderer);
-  window.addEventListener("viewer-quality-change", resizeRenderer);
+  window.addEventListener("viewer-quality-change", () => {
+    resizeRenderer();
+    markOcclusionDirty({ immediate: true });
+  });
+  window.addEventListener("viewer-view-mode-change", () => {
+    markOcclusionDirty();
+  });
   document.addEventListener("fullscreenchange", resizeRenderer);
   updateDrawingSupportUI();
   resizeRenderer();
@@ -1717,8 +2149,41 @@ if (modelViewer && viewerShell) {
       strokeCount: strokes.length,
       renderObjectCount: strokeRenderStates.size,
       primarySurfaceReferenceId: primaryModelSurfaceId,
+      renderingEnabled: sketchRenderingEnabled,
+      visibilityMode: strokeVisibilityMode,
+      sharesModelDepthBuffer: false,
+      material: {
+        depthTest: strokeMaterial.depthTest,
+        depthWrite: strokeMaterial.depthWrite,
+        transparent: strokeMaterial.transparent,
+        opacity: strokeMaterial.opacity,
+        polygonOffset: strokeMaterial.polygonOffset,
+      },
+      renderMetrics: {
+        ...renderMetrics,
+        averageMs: renderMetrics.frames ? renderMetrics.totalMs / renderMetrics.frames : 0,
+        averageCalls: renderMetrics.frames ? renderMetrics.calls / renderMetrics.frames : 0,
+        memory: { ...renderer.info.memory },
+      },
+      occlusion: {
+        ...occlusionMetrics,
+        dirty: occlusionDirty,
+        averageMs: occlusionMetrics.updates
+          ? occlusionMetrics.totalMs / occlusionMetrics.updates
+          : 0,
+      },
       quality: getViewerQualityState(),
     }),
+    setRenderingEnabled: setSketchRenderingEnabled,
+    setVisibilityMode: setStrokeVisibilityMode,
+    forceOcclusionUpdate: () => {
+      clearOcclusionTimers();
+      occlusionDirty = true;
+      return recomputeStrokeOcclusion({ force: true, settled: true });
+    },
+    resetPerformanceMetrics,
+    addBenchmarkStrokes: addBenchmarkSurfaceStrokes,
+    clearStrokes: () => clearButton.click(),
   });
 
   // Keep the previous inspection name for compatibility with Sprint 01B tests.

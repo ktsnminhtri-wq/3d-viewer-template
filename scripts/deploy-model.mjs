@@ -27,10 +27,12 @@ const ARTIFACT_DEPLOY_PATHS = [
 ];
 const DEPLOY_PATHS = [
   ".gitignore",
+  ".env.example",
   ".nojekyll",
   "AGENTS.md",
   "TEST_MODEL.bat",
   "DEPLOY_MODEL.bat",
+  "START_CLOUD_WORKER.bat",
   "README.md",
   "package.json",
   "package-lock.json",
@@ -45,6 +47,14 @@ const DEPLOY_PATHS = [
   "lighting-config.json",
   "preview-lighting-studio.css",
   "preview-lighting-studio.js",
+  "cloud.html",
+  "cloud.css",
+  "cloud-config.js",
+  "cloud-app.js",
+  "view.html",
+  "view-project.js",
+  "wrangler.jsonc",
+  "wrangler.frontend.jsonc",
   "model.glb",
   PUBLISHED_MODEL_GIT_PATH,
   PUBLISHED_METADATA_GIT_PATH,
@@ -64,6 +74,13 @@ const DEPLOY_PATHS = [
   "scripts/publisher-profile.mjs",
   "scripts/validate-model.mjs",
   "scripts/test-model.mjs",
+  "scripts/cloud-worker.mjs",
+  "scripts/build-cloud-frontend.mjs",
+  "scripts/deploy-cloud-frontend.mjs",
+  "cloudflare/worker.mjs",
+  "cloudflare/r2-cors.json",
+  "cloudflare/migrations/0001_jobs.sql",
+  "cloudflare/migrations/0002_project_dashboard.sql",
 ];
 
 function run(command, args, { capture = false, allowFailure = false } = {}) {

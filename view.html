@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#ececea">
+    <title>Đang mở mô hình 3D…</title>
+    <style>
+      :root { color: #29312e; background: #ececea; font: 15px/1.5 Inter, system-ui, sans-serif; }
+      body { display: grid; min-height: 100vh; place-items: center; margin: 0; }
+      main { max-width: 420px; padding: 24px; text-align: center; }
+      p { color: #67706c; }
+    </style>
+    <script src="./cloud-config.js" defer></script>
+    <script src="./view-project.js" defer></script>
+  </head>
+  <body>
+    <main><strong id="viewStatus">Đang mở mô hình 3D…</strong><p id="viewError" role="alert"></p></main>
+  </body>
+</html>

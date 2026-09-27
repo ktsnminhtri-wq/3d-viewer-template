@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "architectural-model-cloud-mvp",
+  "main": "cloudflare/worker.mjs",
+  "compatibility_date": "2026-09-01",
+  "vars": {
+    "R2_ACCOUNT_ID": "ad69504262e11d41f57a6fba4d86e854",
+    "R2_BUCKET": "architectural-models",
+    "R2_ENDPOINT": "https://ad69504262e11d41f57a6fba4d86e854.r2.cloudflarestorage.com",
+    "ALLOWED_ORIGINS": "http://localhost:8000,http://127.0.0.1:8000,https://ktsnminhtri-wq.github.io,https://app.tri-labs.com",
+    "VIEWER_BASE_URL": "https://app.tri-labs.com/"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "architectural-model-jobs",
+      "database_id": "ff06c970-bfb3-4f4f-98b4-c13e63e9abec",
+      "migrations_dir": "cloudflare/migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MODELS",
+      "bucket_name": "architectural-models"
+    }
+  ]
+}

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f2f1ed">
+    <title>Model Cloud — Dự án kiến trúc</title>
+    <link rel="stylesheet" href="./cloud.css">
+    <script src="./cloud-config.js" defer></script>
+    <script src="./cloud-app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./cloud.html" aria-label="Về danh sách dự án">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Model Cloud</span>
+      </a>
+      <button class="button button-dark" id="createProjectButton" type="button">Tạo dự án</button>
+    </header>
+
+    <main class="shell">
+      <section id="dashboardView" aria-labelledby="dashboardTitle">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">Không gian làm việc</p>
+            <h1 id="dashboardTitle">Dự án kiến trúc</h1>
+            <p>Theo dõi model đang xử lý và mở bản đã sẵn sàng.</p>
+          </div>
+        </div>
+
+        <div class="notice" id="dashboardError" role="alert" hidden></div>
+        <div class="project-grid" id="projectList" aria-live="polite"></div>
+        <section class="empty-state" id="emptyState" hidden>
+          <span class="empty-icon" aria-hidden="true">＋</span>
+          <h2>Chưa có dự án</h2>
+          <p>Tạo dự án đầu tiên, sau đó tải file GLB lên để xử lý.</p>
+          <button class="button button-dark" id="emptyCreateButton" type="button">Tạo dự án</button>
+        </section>
+      </section>
+
+      <section id="detailView" aria-labelledby="detailTitle" hidden>
+        <button class="back-button" id="backButton" type="button">← Tất cả dự án</button>
+        <div class="detail-layout">
+          <article class="detail-main">
+            <div class="detail-heading">
+              <div>
+                <p class="eyebrow">Dự án</p>
+                <h1 id="detailTitle">Đang tải…</h1>
+              </div>
+              <span class="status-pill" id="detailStatus"></span>
+            </div>
+
+            <dl class="project-facts">
+              <div><dt>File hiện tại</dt><dd id="detailFilename">—</dd></div>
+              <div><dt>Cập nhật</dt><dd id="detailUpdated">—</dd></div>
+              <div><dt>Mã dự án</dt><dd class="mono" id="detailProjectId">—</dd></div>
+            </dl>
+
+            <div class="notice notice-error" id="detailError" role="alert" hidden></div>
+            <div class="detail-actions" id="readyActions" hidden>
+              <a class="button button-dark" id="openViewerLink" href="#">Mở Viewer</a>
+              <button class="button" id="copyShareButton" type="button">Sao chép link</button>
+            </div>
+          </article>
+
+          <aside class="upload-panel" id="uploadPanel">
+            <p class="eyebrow">Model</p>
+            <h2 id="uploadTitle">Tải model lên</h2>
+            <p class="upload-help" id="uploadHelp">Chọn một file GLB để bắt đầu xử lý.</p>
+            <label class="file-picker" for="modelFile">
+              <span id="fileLabel">Chọn file .glb</span>
+              <small>File được upload trực tiếp tới kho lưu trữ riêng.</small>
+              <input id="modelFile" type="file" accept=".glb,model/gltf-binary">
+            </label>
+            <button class="button button-dark button-block" id="uploadButton" type="button" disabled>Tải lên và xử lý</button>
+            <div class="progress" id="progressPanel" hidden>
+              <div class="progress-copy"><span id="progressLabel">Đang upload</span><output id="progressValue"></output></div>
+              <div class="progress-track"><span id="progressBar"></span></div>
+            </div>
+            <p class="read-only-note" id="readOnlyNote" hidden>Link này chỉ có quyền xem. Hãy mở dự án trên trình duyệt đã tạo nó để thay model.</p>
+          </aside>
+        </div>
+      </section>
+    </main>
+
+    <dialog class="project-dialog" id="createDialog">
+      <form method="dialog" id="createProjectForm">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">Dự án mới</p><h2>Tạo dự án</h2></div>
+          <button class="icon-button" value="cancel" aria-label="Đóng" type="submit">×</button>
+        </div>
+        <label class="field">Tên dự án<input id="projectNameInput" name="projectName" maxlength="80" autocomplete="off" required placeholder="Ví dụ: Five Towers"></label>
+        <p class="notice notice-error" id="createError" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button class="button" value="cancel" type="submit">Hủy</button>
+          <button class="button button-dark" id="confirmCreateButton" value="default" type="submit">Tạo dự án</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>
