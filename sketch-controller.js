@@ -10,6 +10,47 @@ import {
 } from "./sketch-spatial-model.js";
 import { getViewerQualityState } from "./viewer-quality.js";
 
+const GUIDE_WALL_SNAP_SIN = Math.sin(8 * Math.PI / 180);
+const GUIDE_AXIS_SNAP_COS = Math.cos(5 * Math.PI / 180);
+const GUIDE_EDGE_ON_SIN = Math.sin(10 * Math.PI / 180);
+
+// Pure model-space geometry, kept independent of the viewer for verification.
+function extrudedGuideFrame(start, end, view, size, floor = false) {
+  const sub = (a, b) => ({ x: a.x-b.x, y: a.y-b.y, z: a.z-b.z });
+  const dot = (a, b) => a.x*b.x+a.y*b.y+a.z*b.z;
+  const cross = (a, b) => ({ x: a.y*b.z-a.z*b.y, y: a.z*b.x-a.x*b.z, z: a.x*b.y-a.y*b.x });
+  const unit = a => { const n = Math.hypot(a.x,a.y,a.z); return n > 1e-10 ? { x:a.x/n, y:a.y/n, z:a.z/n } : null; };
+  const line = sub(end, start);
+  if (floor) line.y = 0;
+  const length = Math.hypot(line.x,line.y,line.z);
+  let xAxis = unit(line), direction = unit(view);
+  if (!xAxis || !direction || !Number.isFinite(length)) return null;
+  if (floor) {
+    if (Math.max(Math.abs(xAxis.x), Math.abs(xAxis.z)) >= GUIDE_AXIS_SNAP_COS) {
+      xAxis = Math.abs(xAxis.x) >= Math.abs(xAxis.z) ? { x: Math.sign(xAxis.x), y: 0, z: 0 } : { x: 0, y: 0, z: Math.sign(xAxis.z) };
+    }
+    const normal = unit(cross(xAxis, { x: 0, y: 1, z: 0 }));
+    return { origin: { x:(start.x+end.x)/2, y:start.y+size/2, z:(start.z+end.z)/2 }, normal, xAxis, yAxis: { x: 0, y: 1, z: 0 }, width: Math.max(length*1.2,size*0.25), height:size };
+  }
+  let normal = unit(cross(xAxis, direction));
+  if (!normal) return null;
+  if (Math.abs(normal.y) < GUIDE_WALL_SNAP_SIN) {
+    normal = unit({ x: normal.x, y: 0, z: normal.z });
+    const horizontal = unit({ x: line.x, y: 0, z: line.z });
+    if (horizontal && Math.max(Math.abs(horizontal.x), Math.abs(horizontal.z)) >= GUIDE_AXIS_SNAP_COS) {
+      const alongX = Math.abs(horizontal.x) >= Math.abs(horizontal.z);
+      xAxis = alongX ? { x: Math.sign(horizontal.x), y: 0, z: 0 } : { x: 0, y: 0, z: Math.sign(horizontal.z) };
+      normal = alongX ? { x: 0, y: 0, z: Math.sign(normal.z) || 1 } : { x: Math.sign(normal.x) || 1, y: 0, z: 0 };
+    } else {
+      xAxis = unit(sub(xAxis, { x: normal.x*dot(xAxis,normal), y: 0, z: normal.z*dot(xAxis,normal) }));
+    }
+    if (cross(normal, xAxis).y < 0) normal = { x:-normal.x, y:0, z:-normal.z };
+  }
+  const yAxis = unit(cross(normal, xAxis));
+  if (!yAxis) return null;
+  return { origin: { x:(start.x+end.x)/2, y:(start.y+end.y)/2, z:(start.z+end.z)/2 }, normal, xAxis, yAxis, width: Math.max(length*1.2,size*0.25), height:size };
+}
+
 const STROKE_VISIBILITY_MODES = Object.freeze({
   NORMAL: "normal",
   XRAY: "xray",
@@ -75,7 +116,11 @@ if (modelViewer && viewerShell) {
     </div>
     <div class="sketch-guide-menu" data-guide-menu hidden>
       <button type="button" data-guide-source="face">From Face</button>
-      <button type="button" data-guide-source="draw">Draw Guide</button>
+      <button type="button" data-guide-source="draw">Draw</button>
+      <button type="button" data-guide-source="horizontal">Horizontal</button>
+      <button type="button" data-guide-source="wall-x">Wall X</button>
+      <button type="button" data-guide-source="wall-z">Wall Z</button>
+      <button type="button" data-guide-source="screen">Screen</button>
     </div>
     <p class="sketch-guide-instruction" data-guide-instruction hidden>Tap a surface</p>
     <p class="sketch-constraint-hint" data-constraint-hint hidden></p>
@@ -115,7 +160,11 @@ if (modelViewer && viewerShell) {
     <button type="button" data-sketch-action="new-guide">New Guide</button>
     <div class="plane-control-row" data-guide-menu hidden>
       <button type="button" data-guide-source="face">From Face</button>
-      <button type="button" data-guide-source="draw">Draw Guide</button>
+      <button type="button" data-guide-source="draw">Draw</button>
+      <button type="button" data-guide-source="horizontal">Horizontal</button>
+      <button type="button" data-guide-source="wall-x">Wall X</button>
+      <button type="button" data-guide-source="wall-z">Wall Z</button>
+      <button type="button" data-guide-source="screen">Screen</button>
     </div>
     <p data-guide-instruction hidden></p>
     <label class="plane-guide-offset" data-guide-offset hidden>Offset
@@ -127,6 +176,7 @@ if (modelViewer && viewerShell) {
     </div>
     <small>Vẽ bằng stylus · Kéo để xoay</small>
   `;
+  planeControls.dataset.guideState = 'idle';
   viewerShell.append(planeControls);
   function closePlaneControls() {
     if (activePenId !== null || guideSelectionPenId !== null) return;
@@ -231,16 +281,36 @@ if (modelViewer && viewerShell) {
     if (!plane.visible) references.updateTracePlane(plane.id, { visible: true });
     configureOffsetSlider();
     setActiveDrawingSupport(REFERENCE_TYPES.PLANE, plane.id);
+    requestRender();
   });
 
   const strokes = [];
   const strokeRenderStates = new Map();
   const guideVisuals = new Map();
-  const references = createSpatialReferenceStore({
+  const guideSources = new Map();
+  const guideLabels = new Map();
+  const guideAnchors = new Map();
+  function getGuideAnchorV(id) { return guideAnchors.get(id)?.v ?? null; }
+  const referenceStore = createSpatialReferenceStore({
     onReferenceChange: handleReferenceChange,
     primarySurfaceId: primaryModelSurfaceId,
     primarySurfaceSource: primaryModelSource,
   });
+  // The spatial store validates legacy source types; keep new UI metadata at
+  // this boundary while retaining a single store for geometry and references.
+  const withGuideSource = plane => plane && ({ ...plane, sourceType: guideSources.get(plane.id) || plane.sourceType });
+  const references = {
+    ...referenceStore,
+    createTracePlane(options) {
+      const source = options.sourceType;
+      const plane = referenceStore.createTracePlane({ ...options, sourceType: ["face", "draw", "view"].includes(source) ? source : "draw" });
+      if (!["face", "draw", "view"].includes(source)) guideSources.set(plane.id, source);
+      return withGuideSource(plane);
+    },
+    getTracePlane: id => withGuideSource(referenceStore.getTracePlane(id)),
+    listTracePlanes: () => referenceStore.listTracePlanes().map(withGuideSource),
+    updateTracePlane: (id, changes) => withGuideSource(referenceStore.updateTracePlane(id, changes)),
+  };
   const guideGeometry = new THREE.PlaneGeometry(1, 1);
   const guideMaterial = new THREE.ShaderMaterial({
     depthTest: true,
@@ -395,6 +465,8 @@ if (modelViewer && viewerShell) {
     guideSelectionPending = false;
     pendingGuideSourceType = null;
     if (guideMenu) guideMenu.hidden = true;
+    planeControls.dataset.guideState = type === REFERENCE_TYPES.PLANE ? "ready" : "idle";
+    delete planeControls.dataset.guideSourceActive;
     updateDrawingSupportUI();
     return true;
   }
@@ -425,7 +497,8 @@ if (modelViewer && viewerShell) {
     guidePicker.replaceChildren(...(planes.length ? planes.map((plane, index) => {
       const option = document.createElement('option');
       option.value = plane.id;
-      option.textContent = `Guide ${index + 1} · ${plane.sourceType === 'face' ? 'Face' : 'Draw'}`;
+      const labels = { extrude: "Draw", face: "Face", horizontal: "Horizontal", "wall-x": "Wall X", "wall-z": "Wall Z", screen: "Screen", draw: "Draw", view: "Screen" };
+      option.textContent = `Guide ${index + 1} \u00b7 ${labels[guideLabels.get(plane.id) || plane.sourceType] || plane.sourceType}`;
       return option;
     }) : [new Option('No Guide', '')]));
     guidePicker.disabled = !planes.length;
@@ -443,6 +516,8 @@ if (modelViewer && viewerShell) {
     clearGuideDraft();
     guideSelectionPending = false;
     pendingGuideSourceType = null;
+    planeControls.dataset.guideState = activeDrawingSupport.type === REFERENCE_TYPES.PLANE ? "ready" : "idle";
+    delete planeControls.dataset.guideSourceActive;
     if (guideInstruction) guideInstruction.hidden = true;
     const opening = guideMenu?.hidden ?? true;
     if (guideMenu) guideMenu.hidden = !opening;
@@ -452,12 +527,14 @@ if (modelViewer && viewerShell) {
   }
 
   function beginGuideSelection(sourceType) {
-    if (sourceType !== "face" && sourceType !== "draw") return;
+    if (!["face", "draw", "screen", "horizontal", "wall-x", "wall-z"].includes(sourceType)) return;
     clearGuideDraft();
     guideSelectionPending = true;
     pendingGuideSourceType = sourceType;
+    planeControls.dataset.guideSourceActive = sourceType;
+    planeControls.dataset.guideState = ["draw", "screen"].includes(sourceType) ? "drawing" : "picking";
     if (guideMenu) guideMenu.hidden = true;
-    showGuideMessage(sourceType === "draw"
+    showGuideMessage(["draw", "screen"].includes(sourceType)
       ? "Start on model · Draw one line"
       : "Tap a surface · From Face");
     if (offsetControl) offsetControl.hidden = true;
@@ -630,6 +707,7 @@ if (modelViewer && viewerShell) {
     );
     guideDraft = {
       pointerId: event.pointerId,
+      floor: pendingGuideSourceType === "draw" && Math.abs(new THREE.Vector3(anchorHit.normal.x, anchorHit.normal.y, anchorHit.normal.z).normalize().y) >= Math.cos(Math.PI / 6),
       frame: { ...frame, origin: pointValue(anchor) },
       points: [anchor],
       startClientX: event.clientX,
@@ -648,41 +726,44 @@ if (modelViewer && viewerShell) {
   function createGuideFromDrawGesture(draft) {
     if (!draft || draft.points.length < 2) return false;
     const start = draft.points[0];
-    const end = draft.points.at(-1);
+    let end = draft.points.at(-1);
+    if (draft.floor) {
+      const floorHit = intersectPlaneFrame({ clientX: draft.endClientX, clientY: draft.endClientY }, {
+        origin: pointValue(start), normal: { x: 0, y: 1, z: 0 },
+        xAxis: { x: 1, y: 0, z: 0 }, yAxis: { x: 0, y: 0, z: 1 },
+      });
+      if (!floorHit) return false;
+      end = floorHit.position;
+    }
     const screenLength = Math.hypot(
       draft.endClientX - draft.startClientX,
       draft.endClientY - draft.startClientY,
     );
-    const normal = new THREE.Vector3(
-      draft.frame.normal.x,
-      draft.frame.normal.y,
-      draft.frame.normal.z,
-    ).normalize();
-    const xAxis = end.clone().sub(start);
-    xAxis.addScaledVector(normal, -xAxis.dot(normal));
-    if (screenLength < 14 || xAxis.length() < Math.max(modelDiagonal * 0.002, 0.0001)) {
-      return false;
-    }
-    xAxis.normalize();
-    const yAxis = new THREE.Vector3().crossVectors(normal, xAxis).normalize();
-
-    const origin = pointValue(start);
     const size = guideSize();
-    const plane = references.createTracePlane({
-      origin,
-      normal: pointValue(normal),
-      xAxis: pointValue(xAxis),
-      yAxis: pointValue(yAxis),
-      width: size,
-      height: size,
-      visible: true,
-      locked: false,
-      sourceType: "draw",
-    });
+    const line = end.clone().sub(start);
+    if (screenLength < 14 || line.length() < Math.max(modelDiagonal * 0.002, 0.0001)) return false;
+    let frame;
+    const screen = pendingGuideSourceType === "screen";
+    if (screen) {
+      const normal = new THREE.Vector3(draft.frame.normal.x, draft.frame.normal.y, draft.frame.normal.z).normalize();
+      const xAxis = line.clone().addScaledVector(normal, -line.dot(normal)).normalize();
+      frame = { origin: pointValue(start), normal: pointValue(normal), xAxis: pointValue(xAxis), yAxis: pointValue(new THREE.Vector3().crossVectors(normal, xAxis).normalize()), width: size, height: size };
+    } else {
+      if (!syncCamera()) return false;
+      inverseTargetMatrix.copy(targetRoot.matrixWorld).invert();
+      const view = camera.getWorldDirection(new THREE.Vector3()).transformDirection(inverseTargetMatrix);
+      frame = extrudedGuideFrame(start, end, view, size, draft.floor);
+      if (!frame) return false;
+    }
+    const origin = frame.origin;
+    const plane = references.createTracePlane({ ...frame, visible: true, locked: false, sourceType: screen ? "draw" : "extrude" });
+    if (screen) guideLabels.set(plane.id, "screen");
+    guideAnchors.set(plane.id, { v: draft.floor ? 0 : 0.5 });
     tracePlaneOffsets.set(plane.id, { baseOrigin: origin, offset: 0 });
     activeTracePlaneId = plane.id;
     configureOffsetSlider();
     setActiveDrawingSupport(REFERENCE_TYPES.PLANE, plane.id);
+    if (!screen) { planeControls.dataset.guideState = "edge-on"; showGuideMessage("Xoay camera để vẽ lên Guide"); }
     requestRender();
     return true;
   }
@@ -740,9 +821,13 @@ if (modelViewer && viewerShell) {
     refreshStrokesForReference(referenceType, referenceId);
   }
 
-  function createFaceGuideFromHit(hit) {
+  function createFaceGuideFromHit(hit, source = "face") {
     const origin = pointValue(hit.position);
-    const faceNormal = pointValue(hit.normal);
+    let faceNormal = source === "horizontal" ? { x: 0, y: 1, z: 0 } : source === "wall-x" ? { x: 1, y: 0, z: 0 } : source === "wall-z" ? { x: 0, y: 0, z: 1 } : pointValue(hit.normal);
+    const n = new THREE.Vector3(faceNormal.x, faceNormal.y, faceNormal.z).normalize();
+    const axes = ["x", "y", "z"];
+    const axis = axes.reduce((best, key) => Math.abs(n[key]) > Math.abs(n[best]) ? key : best, "x");
+    if (Math.abs(n[axis]) >= GUIDE_AXIS_SNAP_COS) { faceNormal = { x: 0, y: 0, z: 0 }; faceNormal[axis] = Math.sign(n[axis]); }
     const frame = { normal: faceNormal, ...stablePlaneAxes(faceNormal) };
     const size = guideSize();
     const plane = references.createTracePlane({
@@ -754,8 +839,9 @@ if (modelViewer && viewerShell) {
       height: size,
       visible: true,
       locked: false,
-      sourceType: "face",
+      sourceType: source,
     });
+    guideAnchors.set(plane.id, { v: null });
     tracePlaneOffsets.set(plane.id, { baseOrigin: origin, offset: 0 });
     activeTracePlaneId = plane.id;
     configureOffsetSlider();
@@ -1398,7 +1484,7 @@ if (modelViewer && viewerShell) {
     }
   }
 
-  function intersectPlaneFrame(sample, plane) {
+  function intersectPlaneFrame(sample, plane, guard = false) {
     if (!plane || !syncCamera()) return null;
     const rect = viewerShell.getBoundingClientRect();
     const pointer = new THREE.Vector2(
@@ -1411,6 +1497,18 @@ if (modelViewer && viewerShell) {
 
     const normal = new THREE.Vector3(plane.normal.x, plane.normal.y, plane.normal.z);
     const origin = new THREE.Vector3(plane.origin.x, plane.origin.y, plane.origin.z);
+    if (guard) {
+      if (Math.abs(rayInModelSpace.direction.dot(normal.normalize())) < GUIDE_EDGE_ON_SIN) {
+        planeControls.dataset.guideState = "edge-on";
+        showGuideMessage("Xoay camera để vẽ lên Guide");
+        return null;
+      }
+      if (planeControls.dataset.guideState === "edge-on") {
+        planeControls.dataset.guideState = "ready";
+        guideInstruction.hidden = true;
+        syncGuideControls();
+      }
+    }
     intersectionPlane.setFromNormalAndCoplanarPoint(normal, origin);
     const position = rayInModelSpace.intersectPlane(
       intersectionPlane,
@@ -1429,7 +1527,7 @@ if (modelViewer && viewerShell) {
   function intersectTracePlane(sample, planeId) {
     const plane = references.getTracePlane(planeId);
     if (!plane || !plane.visible) return null;
-    return intersectPlaneFrame(sample, plane);
+    return intersectPlaneFrame(sample, plane, true);
   }
 
   function guidePreviewContains(hit, plane) {
@@ -1928,7 +2026,7 @@ if (modelViewer && viewerShell) {
     if (debug.xyz) debug.xyz.textContent = hit
       ? `${hit.position.x.toFixed(3)}, ${hit.position.y.toFixed(3)}, ${hit.position.z.toFixed(3)}`
       : "—";
-    if (hit) createFaceGuideFromHit(hit);
+    if (hit) createFaceGuideFromHit(hit, pendingGuideSourceType);
   }
 
   function onTouchPointerDown(event) {
@@ -2087,7 +2185,7 @@ if (modelViewer && viewerShell) {
       } catch {
         // The selection still works when pointer capture is unavailable.
       }
-      if (pendingGuideSourceType === "draw") {
+      if (["draw", "screen"].includes(pendingGuideSourceType)) {
         beginDrawGuideDraft(event);
       } else {
         selectGuideSurface(event);
@@ -2217,8 +2315,7 @@ if (modelViewer && viewerShell) {
   });
 
   newGuideButton?.addEventListener("click", toggleGuideCreationMenu);
-  fromFaceButton?.addEventListener("click", () => beginGuideSelection("face"));
-  drawGuideButton?.addEventListener("click", () => beginGuideSelection("draw"));
+  planeControls.querySelectorAll("[data-guide-source]").forEach(button => button.addEventListener("click", () => beginGuideSelection(button.dataset.guideSource)));
   offsetSlider?.addEventListener("input", () => {
     setActiveGuideOffset(offsetSlider.value);
   });
@@ -2228,7 +2325,30 @@ if (modelViewer && viewerShell) {
   modelViewer.addEventListener("pointerup", onPointerEnd, { capture: true });
   modelViewer.addEventListener("pointercancel", onPointerEnd, { capture: true });
   modelViewer.addEventListener("lostpointercapture", onPointerEnd, { capture: true });
+  function refreshGuideEdgeOn() {
+    if (guideSelectionPending || activeDrawingSupport.type !== REFERENCE_TYPES.PLANE || !syncCamera()) return;
+    const plane = references.getTracePlane(activeDrawingSupport.id);
+    if (!plane || !plane.visible) return;
+    const origin = new THREE.Vector3(plane.origin.x, plane.origin.y, plane.origin.z)
+      .applyMatrix4(targetRoot.matrixWorld).project(camera);
+    if (!Number.isFinite(origin.x) || !Number.isFinite(origin.y)) return;
+    raycaster.setFromCamera(new THREE.Vector2(origin.x, origin.y), camera);
+    inverseTargetMatrix.copy(targetRoot.matrixWorld).invert();
+    rayInModelSpace.copy(raycaster.ray).applyMatrix4(inverseTargetMatrix);
+    const normal = new THREE.Vector3(plane.normal.x, plane.normal.y, plane.normal.z).normalize();
+    const edgeOn = Math.abs(rayInModelSpace.direction.dot(normal)) < GUIDE_EDGE_ON_SIN;
+    if (edgeOn && planeControls.dataset.guideState !== "edge-on") {
+      planeControls.dataset.guideState = "edge-on";
+      showGuideMessage("Xoay camera \u0111\u1ec3 v\u1ebd l\u00ean Guide");
+    } else if (!edgeOn && planeControls.dataset.guideState === "edge-on") {
+      planeControls.dataset.guideState = "ready";
+      guideInstruction.hidden = true;
+      syncGuideControls();
+    }
+  }
+
   modelViewer.addEventListener("camera-change", () => {
+    refreshGuideEdgeOn();
     if (hasVisibleOverlayContent()) {
       markOcclusionDirty();
       requestRender();
@@ -2263,6 +2383,7 @@ if (modelViewer && viewerShell) {
   const spatialInspection = Object.freeze({
     getStrokes: () => structuredClone(strokes),
     getTracePlanes: () => structuredClone(references.listTracePlanes()),
+    getGuideAnchorV,
     getActiveDrawingSupport: () => structuredClone(activeDrawingSupport),
     getGuideCreationState: () => ({
       mode: pendingGuideSourceType,

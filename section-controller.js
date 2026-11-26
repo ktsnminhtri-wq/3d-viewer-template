@@ -75,7 +75,7 @@ function initializeSection(rail) {
   // V0 tools are exclusive: restore the uncut model before Measure can pick.
   // Measure already exits on other toolbar buttons through its rail handler.
   rail.addEventListener('click', event => {
-    if (event.target.closest('[data-tool="measure"]')) disable();
+    if (event.target.closest('[data-tool="measure"], [data-tool="comment"]')) disable();
   }, true);
   axis.addEventListener('change', updatePlane); slider.addEventListener('input', updatePlane);
   panel.querySelector('button').addEventListener('click', () => { axis.value = 'z'; slider.value = '50'; updatePlane(); });

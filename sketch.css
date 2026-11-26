@@ -8,7 +8,40 @@
   pointer-events: none;
 }
 
-.viewer-tool-rail {
+/* ==========================================================================
+   Tool Rail & Plane/Guide UI (Light Apple-style glass, shares styles.css tokens)
+   ========================================================================== */
+:root {
+  --guide-glass-bg: var(--glass-bg, rgb(255 255 255 / 64%));
+  --guide-glass-bg-opaque: var(--glass-bg-opaque, rgb(246 247 245 / 97%));
+  --guide-glass-border: var(--glass-border, rgb(255 255 255 / 72%));
+  --guide-glass-outline: var(--glass-outline, rgb(25 30 28 / 10%));
+  --guide-glass-highlight: var(--glass-highlight, inset 0 1px 0 rgb(255 255 255 / 78%));
+  --guide-glass-shadow: var(--glass-shadow, 0 12px 32px rgb(15 20 18 / 14%), 0 2px 6px rgb(15 20 18 / 6%));
+  --guide-text: var(--ink, #1b1d1c);
+  --guide-text-muted: var(--ink-muted, #4b504d);
+  --guide-control-bg: var(--control-bg, rgb(24 28 26 / 8%));
+  --guide-control-hover: var(--control-hover, rgb(24 28 26 / 14%));
+  --guide-control-border: var(--control-border, rgb(24 28 26 / 16%));
+  --guide-active-bg: var(--pressed-bg, #1d2220);
+  --guide-active-text: var(--pressed-ink, #ffffff);
+  --guide-accent: var(--accent, #0a7aff);
+  --guide-accent-soft: rgb(10 122 255 / 14%);
+  --guide-accent-border: rgb(10 122 255 / 38%);
+  --guide-info-bg: rgb(10 122 255 / 12%);
+  --guide-info-border: rgb(10 122 255 / 32%);
+  --guide-info-text: #064b99;
+  --guide-warn-bg: rgb(217 119 6 / 16%);
+  --guide-warn-border: rgb(217 119 6 / 42%);
+  --guide-warn-text: #7c3a04;
+  --guide-slider-track: var(--slider-track, rgb(24 28 26 / 18%));
+  --guide-slider-thumb: var(--slider-thumb, #ffffff);
+  --guide-tooltip-bg: rgb(28 30 29 / 90%);
+  --guide-tooltip-text: #f7f7f5;
+}
+
+/* Consolidated floating tool rail (beats spatial-ui.css specificity) */
+.viewer-shell.viewer-shell .viewer-tool-rail {
   position: absolute;
   left: max(12px, env(safe-area-inset-left));
   top: 50%;
@@ -16,103 +49,112 @@
   z-index: 4;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   padding: 6px;
-  border: 1px solid rgb(255 255 255 / 72%);
-  border-radius: 16px;
-  background: rgb(235 235 231 / 82%);
-  box-shadow: 0 8px 24px rgb(25 26 25 / 12%);
-  backdrop-filter: blur(12px);
+  border: 1px solid var(--guide-glass-border) !important;
+  border-radius: 999px !important;
+  background: var(--guide-glass-bg) !important;
+  color: var(--guide-text) !important;
+  box-shadow: var(--guide-glass-shadow), var(--guide-glass-highlight) !important;
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
 }
 
-.viewer-tool-rail button {
+.viewer-shell.viewer-shell .viewer-tool-rail button {
   position: relative;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  border: 0;
-  border-radius: 10px;
+  width: 46px;
+  height: 46px;
+  min-width: 46px;
+  min-height: 46px;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 999px !important;
   background: transparent;
-  color: #30332f;
+  color: var(--guide-text) !important;
   cursor: pointer;
-}
-
-.viewer-tool-rail button[aria-pressed="true"] {
-  background: #30332f;
-  color: #fff;
-}
-
-.viewer-tool-rail button:disabled { opacity: 0.38; cursor: default; }
-.viewer-tool-rail button:focus-visible { outline: 2px solid #4679a5; outline-offset: 2px; }
-.viewer-tool-rail svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.viewer-tool-rail span {
-  position: absolute;
-  left: calc(100% + 12px);
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: #30332f;
-  color: white;
-  font: 12px system-ui, sans-serif;
-  pointer-events: none;
-  visibility: hidden;
-}
-.viewer-tool-rail button:hover span,
-.viewer-tool-rail button:focus-visible span { visibility: visible; }
-
-/* Quiet shell: same surface, target size and selected state as camera controls. */
-.viewer-tool-rail {
-  left: calc(12px + env(safe-area-inset-left, 0px));
-  padding: 6px;
-  gap: 4px;
-  border-radius: 18px;
-  background: rgb(248 248 246 / 84%);
-  box-shadow: 0 4px 18px rgb(31 32 31 / 8%);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-}
-.viewer-tool-rail button {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  color: #353734;
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-.viewer-tool-rail button[aria-pressed="true"] { background: #353734; color: #fff; }
-.viewer-tool-rail button:disabled { opacity: 0.42; }
-.viewer-tool-rail button:focus-visible { outline: 2px solid #353734; outline-offset: 2px; }
-@media (hover: hover) and (pointer: fine) {
-  .viewer-tool-rail button:not(:disabled):not([aria-pressed="true"]):hover { background: rgb(35 37 35 / 6%); }
-}
-@media (hover: none) {
-  .viewer-tool-rail button:hover span { visibility: hidden; }
-}
-@media (max-height: 360px) {
-  .viewer-tool-rail { top: calc(12px + env(safe-area-inset-top, 0px)); transform: none; }
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
 }
 
-/* Same restrained surface as the camera bar; labels never persist on touch. */
-.viewer-tool-rail {
-  padding: 5px;
-  gap: 2px;
-  background: rgb(247 247 244 / 94%);
-  border-color: rgb(35 37 35 / 7%);
-  box-shadow: 0 2px 10px rgb(31 32 31 / 5%);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+.viewer-shell.viewer-shell .viewer-tool-rail button[aria-pressed="true"] {
+  background: var(--guide-active-bg) !important;
+  color: var(--guide-active-text) !important;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 18%) !important;
 }
-.viewer-tool-rail button { border-radius: 10px; }
-.viewer-tool-rail span { visibility: hidden; opacity: 0; }
-.viewer-tool-rail button:hover span,
-.viewer-tool-rail button:focus-visible span { visibility: hidden; opacity: 0; }
+
+.viewer-shell.viewer-shell .viewer-tool-rail button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.viewer-shell.viewer-shell .viewer-tool-rail button:focus-visible {
+  outline: 2px solid var(--guide-accent) !important;
+  outline-offset: 2px;
+}
+
+.viewer-tool-rail svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.viewer-shell.viewer-shell .viewer-tool-rail span {
+  position: absolute;
+  left: calc(100% + 12px);
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--guide-tooltip-bg);
+  color: var(--guide-tooltip-text);
+  font: 500 12px/1.2 system-ui, -apple-system, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 18%);
+  transition: opacity 120ms ease;
+}
+
 @media (hover: hover) and (pointer: fine) {
-  .viewer-tool-rail:not([data-touch-input="true"]) button:hover span { visibility: visible; opacity: 1; }
+  .viewer-shell.viewer-shell .viewer-tool-rail button:not(:disabled):not([aria-pressed="true"]):hover {
+    background: var(--guide-control-hover);
+  }
+  .viewer-shell.viewer-shell .viewer-tool-rail:not([data-touch-input="true"]) button:hover span {
+    visibility: visible;
+    opacity: 1;
+  }
 }
-.viewer-tool-rail:not([data-touch-input="true"]) button:focus-visible span { visibility: visible; opacity: 1; }
+
+.viewer-shell.viewer-shell .viewer-tool-rail:not([data-touch-input="true"]) button:focus-visible span {
+  visibility: visible;
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .viewer-shell.viewer-shell .viewer-tool-rail button:hover span {
+    visibility: hidden;
+    opacity: 0;
+  }
+}
+
+@media (max-height: 360px) {
+  .viewer-shell.viewer-shell .viewer-tool-rail {
+    top: calc(12px + env(safe-area-inset-top, 0px));
+    transform: none;
+  }
+}
+
 @media (max-width: 900px) and (orientation: portrait) {
-  .viewer-tool-rail { top: max(16px, env(safe-area-inset-top)); transform: none; }
+  .viewer-shell.viewer-shell .viewer-tool-rail {
+    top: 80px;
+    transform: none;
+  }
 }
 
 .sketch-debug {
@@ -294,52 +336,302 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Plane is a compact entry point to the existing Guide support. */
-.viewer-plane-controls {
+/* ==========================================================================
+   Plane / Guide Panel (Apple-style glass)
+   ========================================================================== */
+.viewer-shell.viewer-shell #planeControls.viewer-plane-controls {
   position: absolute;
   z-index: 5;
-  left: calc(max(12px, env(safe-area-inset-left)) + 64px);
+  left: calc(max(12px, env(safe-area-inset-left)) + 68px);
   top: 50%;
   transform: translateY(-50%);
-  width: min(232px, calc(100vw - 92px));
-  max-height: calc(100dvh - 140px);
-  overflow: auto;
+  width: min(268px, calc(100vw - 88px));
+  max-height: calc(100dvh - 120px);
+  overflow-y: auto;
+  overflow-x: hidden;
   box-sizing: border-box;
   display: grid;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid rgb(35 37 35 / 7%);
-  border-radius: 16px;
-  background: rgb(247 247 244 / 96%);
-  box-shadow: 0 2px 10px rgb(31 32 31 / 5%);
-  color: #353734;
-  font: 12px/1.4 Inter, ui-sans-serif, system-ui, sans-serif;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--guide-glass-border) !important;
+  border-radius: 22px !important;
+  background: var(--guide-glass-bg) !important;
+  box-shadow: var(--guide-glass-shadow), var(--guide-glass-highlight) !important;
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  color: var(--guide-text) !important;
+  font: 12px/1.4 -apple-system, BlinkMacSystemFont, Inter, ui-sans-serif, system-ui, sans-serif;
 }
-.viewer-plane-controls [hidden], .viewer-plane-controls[hidden] { display: none; }
-.plane-control-row { display: flex; gap: 4px; }
-.viewer-plane-controls button, .viewer-plane-controls select {
+
+.viewer-shell.viewer-shell #planeControls > strong {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.viewer-shell.viewer-shell #planeControls .plane-control-row {
+  display: flex;
+  gap: 6px;
+}
+
+/* Segmented control for Model / Guide */
+.viewer-shell.viewer-shell #planeControls .plane-control-row[role="group"] {
+  padding: 3px;
+  gap: 3px;
+  border-radius: 999px;
+  background: var(--guide-control-bg);
+  border: 1px solid var(--guide-glass-outline);
+}
+
+.viewer-shell.viewer-shell #planeControls button,
+.viewer-shell.viewer-shell #planeControls select {
   min-height: 44px;
   min-width: 44px;
-  border: 0;
-  border-radius: 10px;
-  background: rgb(35 37 35 / 5%);
-  color: inherit;
-  font: inherit;
+  border: 0 !important;
+  border-radius: 999px !important;
+  background: var(--guide-control-bg);
+  color: var(--guide-text) !important;
+  font: 500 12px/1.2 inherit;
+  padding: 0 12px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.viewer-shell.viewer-shell #planeControls .plane-control-row[role="group"] button {
+  background: transparent;
+}
+
+.viewer-shell.viewer-shell #planeControls .plane-control-row button {
+  flex: 1;
+}
+
+.viewer-shell.viewer-shell #planeControls button[aria-pressed="true"] {
+  background: var(--guide-active-bg) !important;
+  color: var(--guide-active-text) !important;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 16%) !important;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .viewer-shell.viewer-shell #planeControls button:not(:disabled):not([aria-pressed="true"]):hover,
+  .viewer-shell.viewer-shell #planeControls select:not(:disabled):hover {
+    background: var(--guide-control-hover);
+  }
+}
+
+.viewer-shell.viewer-shell #planeControls :disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.viewer-shell.viewer-shell #planeControls :focus-visible {
+  outline: 2px solid var(--guide-accent) !important;
+  outline-offset: 2px;
+}
+
+.viewer-shell.viewer-shell #planeControls .plane-guide-picker,
+.viewer-shell.viewer-shell #planeControls .plane-guide-offset {
+  display: grid;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--guide-text-muted);
+}
+
+.viewer-shell.viewer-shell #planeControls .plane-guide-picker select {
+  width: 100%;
+  background: var(--guide-control-bg);
+  color: var(--guide-text) !important;
+  padding: 0 14px;
+}
+
+/* Compact contextual pill bar for guide sources */
+.viewer-shell.viewer-shell #planeControls [data-guide-menu] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 6px;
+  border-radius: 18px;
+  background: var(--guide-control-bg);
+  border: 1px solid var(--guide-glass-outline);
+}
+
+.viewer-shell.viewer-shell #planeControls [data-guide-menu] button {
+  min-height: 44px;
   padding: 0 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viewer-shell.viewer-shell #planeControls [data-guide-menu] button[data-guide-source="screen"] {
+  background: transparent;
+  border: 1px dashed var(--guide-control-border) !important;
+  color: var(--guide-text-muted) !important;
+  font-weight: 450;
+}
+
+/* Active guide source highlight */
+.viewer-shell.viewer-shell #planeControls[data-guide-source-active="face"] [data-guide-source="face"],
+.viewer-shell.viewer-shell #planeControls[data-guide-source-active="draw"] [data-guide-source="draw"],
+.viewer-shell.viewer-shell #planeControls[data-guide-source-active="horizontal"] [data-guide-source="horizontal"],
+.viewer-shell.viewer-shell #planeControls[data-guide-source-active="wall-x"] [data-guide-source="wall-x"],
+.viewer-shell.viewer-shell #planeControls[data-guide-source-active="wall-z"] [data-guide-source="wall-z"],
+.viewer-shell.viewer-shell #planeControls[data-guide-source-active="screen"] [data-guide-source="screen"] {
+  background: var(--guide-accent) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 8px rgb(10 122 255 / 28%) !important;
+}
+
+/* Guide state & instruction feedback */
+.viewer-shell.viewer-shell #planeControls [data-guide-instruction] {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--guide-control-bg);
+  color: var(--guide-text);
+  border: 1px solid transparent;
+}
+
+.viewer-shell.viewer-shell #planeControls[data-guide-state="picking"] [data-guide-instruction],
+.viewer-shell.viewer-shell #planeControls[data-guide-state="drawing"] [data-guide-instruction] {
+  background: var(--guide-info-bg);
+  border-color: var(--guide-info-border);
+  color: var(--guide-info-text);
+}
+
+.viewer-shell.viewer-shell #planeControls[data-guide-state="edge-on"] [data-guide-instruction] {
+  background: var(--guide-warn-bg);
+  border-color: var(--guide-warn-border);
+  color: var(--guide-warn-text);
+}
+
+.viewer-shell.viewer-shell #planeControls[data-guide-state="ready"] {
+  border-color: var(--guide-accent-border) !important;
+}
+
+/* Rounded offset slider & readable output */
+.viewer-shell.viewer-shell #planeControls .plane-guide-offset input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 44px;
+  width: 100%;
+  margin: 0;
+  background: transparent;
   cursor: pointer;
 }
-.plane-control-row button { flex: 1; }
-.viewer-plane-controls button[aria-pressed="true"] { background: #353734; color: white; }
-.viewer-plane-controls :disabled { opacity: .4; cursor: default; }
-.viewer-plane-controls :focus-visible { outline: 2px solid #4679a5; outline-offset: 2px; }
-.plane-guide-picker, .plane-guide-offset { display: grid; gap: 4px; }
-.plane-guide-picker select { width: 100%; }
-.plane-guide-offset input { min-height: 44px; width: 100%; margin: 0; accent-color: #353734; }
-.plane-guide-offset output { text-align: right; }
-.viewer-plane-controls p { margin: 0; }
-.viewer-plane-controls small { color: #777a74; }
-@media (max-width: 900px) and (orientation: portrait) {
-  .viewer-plane-controls { top: max(16px, env(safe-area-inset-top)); transform: none; }
+
+.viewer-shell.viewer-shell #planeControls .plane-guide-offset input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--guide-slider-track);
+}
+
+.viewer-shell.viewer-shell #planeControls .plane-guide-offset input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -8px;
+  border-radius: 50%;
+  background: var(--guide-slider-thumb);
+  border: 1px solid rgb(0 0 0 / 16%);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 24%);
+}
+
+.viewer-shell.viewer-shell #planeControls .plane-guide-offset input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--guide-slider-track);
+}
+
+.viewer-shell.viewer-shell #planeControls .plane-guide-offset input[type="range"]::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--guide-slider-thumb);
+  border: 1px solid rgb(0 0 0 / 16%);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 24%);
+}
+
+.viewer-shell.viewer-shell #planeControls .plane-guide-offset output {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--guide-text);
+}
+
+.viewer-shell.viewer-shell #planeControls p {
+  margin: 0;
+}
+
+.viewer-shell.viewer-shell #planeControls small {
+  color: var(--guide-text-muted);
+}
+
+@media (max-width: 800px), (max-width: 900px) and (orientation: portrait) {
+  .viewer-shell.viewer-shell #planeControls.viewer-plane-controls {
+    top: 80px;
+    transform: none;
+    max-height: calc(100dvh - 160px);
+  }
+}
+
+@media (max-width: 520px) {
+  .viewer-shell.viewer-shell .viewer-tool-rail {
+    left: max(8px, env(safe-area-inset-left));
+  }
+  .viewer-shell.viewer-shell #planeControls.viewer-plane-controls {
+    left: calc(max(8px, env(safe-area-inset-left)) + 64px);
+    width: min(268px, calc(100vw - 80px));
+  }
+}
+
+@media (max-height: 360px) {
+  .viewer-shell.viewer-shell #planeControls.viewer-plane-controls {
+    top: calc(12px + env(safe-area-inset-top, 0px));
+    transform: none;
+    max-height: calc(100dvh - 24px);
+  }
+}
+
+/* Fallbacks: no backdrop-filter, reduced transparency, reduced motion */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .viewer-shell.viewer-shell .viewer-tool-rail,
+  .viewer-shell.viewer-shell #planeControls.viewer-plane-controls {
+    background: var(--guide-glass-bg-opaque) !important;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .viewer-shell.viewer-shell .viewer-tool-rail,
+  .viewer-shell.viewer-shell #planeControls.viewer-plane-controls {
+    background: var(--guide-glass-bg-opaque) !important;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .viewer-shell.viewer-shell .viewer-tool-rail button,
+  .viewer-shell.viewer-shell .viewer-tool-rail span,
+  .viewer-shell.viewer-shell #planeControls button,
+  .viewer-shell.viewer-shell #planeControls select {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* Preserve native [hidden] semantics over display: flex/grid rules inside #planeControls */
+.viewer-shell.viewer-shell #planeControls[hidden],
+.viewer-shell.viewer-shell #planeControls [hidden] {
+  display: none !important;
 }
 
 @media (max-width: 520px) {
