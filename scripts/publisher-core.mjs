@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { analyzeGLB, sha256File } from "./glb-utils.mjs";
 import { optimizeModel } from "./optimize-model.mjs";
 import { VIEWER_SAFE_PROFILE } from "./publisher-profile.mjs";
+import { publisherVersion } from "./publisher-version.mjs";
 import { assertPublishedArtifactMetadata } from "./published-artifact-validation.mjs";
 import { evaluateTextureMemory, textureMemoryWarning } from "./texture-memory.mjs";
 import {
@@ -312,6 +313,8 @@ export async function publishModel(sourceArgument, {
       optimization,
       preprocessingTimings,
     }));
+    // Which publisher code produced this artifact (content hash, not Git).
+    metadata.publisher = await publisherVersion();
     assertPublishedArtifactMetadata(metadata);
     metadata.preprocessingTimingsMs = { ...preprocessingTimings };
 

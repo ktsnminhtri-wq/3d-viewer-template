@@ -17,6 +17,8 @@ import { sha256File } from "./glb-utils.mjs";
 import { assertPublishedArtifactMetadata } from "./published-artifact-validation.mjs";
 import { generateThumbnail } from "./generate-thumbnail.mjs";
 import { publishModel } from "./publisher-core.mjs";
+import { VIEWER_SAFE_PROFILE } from "./publisher-profile.mjs";
+import { publisherVersion } from "./publisher-version.mjs";
 
 const MODULE_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIRECTORY, "..");
@@ -142,7 +144,17 @@ async function uploadFile(url, filePath, contentType) {
   if (!response.ok) throw new Error(`Artifact upload failed with HTTP ${response.status}: ${await response.text()}`);
 }
 
-async function processJob(api, job, workspaceRoot) {
+// Customer uploads use the static triangle merge only when explicitly enabled,
+// until that optimizer step has passed independent QA. Local `npm run publish`
+// keeps the profile default.
+function cloudProfile() {
+  return Object.freeze({
+    ...VIEWER_SAFE_PROFILE,
+    staticTriangleMerge: process.env.CLOUD_STATIC_TRIANGLE_MERGE === "true",
+  });
+}
+
+async function processJob(api, job, workspaceRoot, { profile, version }) {
   const jobId = safeJobId(job.jobId);
   const jobDirectory = path.join(workspaceRoot, jobId);
   const outputDirectory = path.join(jobDirectory, "output");
@@ -175,10 +187,11 @@ async function processJob(api, job, workspaceRoot) {
     logger.info(`DOWNLOAD_OK bytes=${sourceStats.size} sourceSha=${sourceSha}`);
     heartbeat = setInterval(() => void pulse(), HEARTBEAT_INTERVAL_MS);
 
-    logger.info("PROCESSING MODEL with deterministic publisher-core");
+    logger.info(`PROCESSING MODEL with publisher ${version.codeSha256} staticTriangleMerge=${profile.staticTriangleMerge}`);
     const result = await withPublisherLog(logger, () => publishModel(sourcePath, {
       projectRoot: PROJECT_ROOT,
       outputDirectory,
+      profile,
     }));
     const currentSourceSha = await sha256File(sourcePath);
     if (currentSourceSha !== sourceSha) throw new Error("Source SHA changed during cloud processing.");
@@ -188,6 +201,9 @@ async function processJob(api, job, workspaceRoot) {
     await Promise.all([access(modelPath), access(metadataPath)]);
     const metadata = JSON.parse(await readFile(metadataPath, "utf8"));
     assertPublishedArtifactMetadata(metadata);
+    if (metadata.publisher?.codeSha256 !== version.codeSha256) {
+      throw new Error("Artifact was produced by different publisher code than this worker started with. Restart the worker.");
+    }
     if (metadata.complexityClass === "TEXTURE_HEAVY"
       || ["HIGH", "EXTREME"].includes(metadata.textureMemory?.riskClass)) {
       logger.warn(
@@ -258,12 +274,16 @@ async function run() {
   process.once("SIGTERM", () => { stopping = true; });
   console.info(`Cloud worker API: ${apiURL}`);
   console.info(`Workspace: ${workspaceRoot}`);
+  const profile = cloudProfile();
+  const version = await publisherVersion();
+  console.info(`Publisher code: ${version.codeSha256}`);
+  console.info(`Static triangle merge: ${profile.staticTriangleMerge ? "ON" : "OFF"} (CLOUD_STATIC_TRIANGLE_MERGE)`);
   console.info(`Polling every ${(pollInterval / 1000).toFixed(0)} seconds. Waiting for cloud jobs...`);
 
   do {
     try {
       const job = await api.claim();
-      if (job) await processJob(api, job, workspaceRoot);
+      if (job) await processJob(api, job, workspaceRoot, { profile, version });
       else if (once) console.info("No QUEUED jobs.");
     } catch (error) {
       console.error(`Worker cycle failed: ${error.message}`);
