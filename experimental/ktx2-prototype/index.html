@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>KTX2 A/B Prototype</title>
+    <style>
+      html,body,model-viewer{width:100%;height:100%;margin:0;background:#d8d9d7}
+      body{overflow:hidden;font:13px/1.35 system-ui,sans-serif;color:#202322}
+      model-viewer{display:block;--poster-color:#d8d9d7}
+      aside{position:fixed;z-index:3;top:12px;left:12px;max-width:min(430px,calc(100vw - 24px));padding:10px 12px;border:1px solid #fff8;border-radius:10px;background:#f7f7f2e8;box-shadow:0 4px 20px #0002;backdrop-filter:blur(8px)}
+      nav{display:flex;gap:6px;margin-bottom:7px}a{padding:6px 9px;border-radius:7px;color:inherit;text-decoration:none;background:#fff}a[aria-current=true]{color:#fff;background:#282c2a}
+      #status{white-space:pre-wrap;font:11px/1.35 ui-monospace,monospace;max-height:30vh;overflow:auto}
+    </style>
+    <script type="module">
+      import { ModelViewerElement } from "/vendor/model-viewer.min.js";
+      ModelViewerElement.ktx2TranscoderLocation = "/vendor/basis/";
+
+      const params = new URLSearchParams(location.search);
+      const variant = params.get("textureVariant") === "ktx2" ? "ktx2" : "webp";
+      const modelURL = variant === "ktx2"
+        ? "/artifact/heavy-ktx2.glb"
+        : "/artifact/heavy-webp.glb";
+      const startedAt = performance.now();
+      const state = window.__KTX2_TEST__ = { status: "loading", variant, modelURL, startedAt };
+
+      function capabilities() {
+        const canvas = document.createElement("canvas");
+        const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+        if (!gl) return { webgl: false };
+        const debug = gl.getExtension("WEBGL_debug_renderer_info");
+        const extensions = {
+          astc: Boolean(gl.getExtension("WEBGL_compressed_texture_astc")),
+          bptc: Boolean(gl.getExtension("EXT_texture_compression_bptc")),
+          etc2: Boolean(gl.getExtension("WEBGL_compressed_texture_etc")),
+          etc1: Boolean(gl.getExtension("WEBGL_compressed_texture_etc1")),
+          s3tc: Boolean(gl.getExtension("WEBGL_compressed_texture_s3tc")),
+          pvrtc: Boolean(gl.getExtension("WEBGL_compressed_texture_pvrtc") || gl.getExtension("WEBKIT_WEBGL_compressed_texture_pvrtc")),
+        };
+        return {
+          webgl: true,
+          version: gl.getParameter(gl.VERSION),
+          vendor: debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+          renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+          extensions,
+          expectedUASTCTarget: extensions.astc ? "ASTC_4x4"
+            : extensions.bptc ? "BC7/BPTC"
+              : extensions.etc2 ? "ETC2"
+                : extensions.etc1 ? "ETC1 (opaque only)"
+                  : extensions.s3tc ? "BC1/BC3"
+                    : extensions.pvrtc ? "PVRTC"
+                      : "RGBA32 fallback",
+        };
+      }
+
+      function collectActualTextureFormats(viewer) {
+        const formats = new Map();
+        const materials = viewer.model?.materials ?? [];
+        const infos = [];
+        for (const material of materials) {
+          const pbr = material.pbrMetallicRoughness;
+          infos.push(pbr?.baseColorTexture, pbr?.metallicRoughnessTexture,
+            material.normalTexture, material.occlusionTexture, material.emissiveTexture);
+        }
+        for (const info of infos) {
+          const source = info?.texture?.source;
+          if (!source) continue;
+          const symbol = Object.getOwnPropertySymbols(source)
+            .find((candidate) => candidate.description === "correlatedObjects");
+          const objects = symbol ? source[symbol] : null;
+          for (const texture of objects ?? []) {
+            const key = `${texture.format}:${texture.isCompressedTexture ? "compressed" : "uncompressed"}`;
+            formats.set(key, (formats.get(key) ?? 0) + 1);
+          }
+        }
+        const labels = {
+          37808: "ASTC_4x4",
+          36492: "BC7/BPTC",
+          37492: "ETC2_RGB",
+          37496: "ETC2_RGBA",
+          33777: "BC1/DXT1",
+          33779: "BC3/DXT5",
+          1023: "RGBA8",
+        };
+        return [...formats.entries()].map(([key, count]) => {
+          const [format, storage] = key.split(":");
+          return { format: Number(format), label: labels[format] ?? `format-${format}`, storage, count };
+        });
+      }
+
+      customElements.whenDefined("model-viewer").then(() => {
+        const viewer = document.getElementById("viewer");
+        viewer.src = modelURL;
+        viewer.addEventListener("error", (event) => {
+          Object.assign(state, { status: "error", message: event.detail?.type ?? "load error" });
+          renderStatus();
+        });
+        viewer.addEventListener("load", async () => {
+          const loadEventMs = Math.round(performance.now() - startedAt);
+          await viewer.updateComplete;
+          // EXT_mesh_gpu_instancing bounds are not included reliably by model-viewer's
+          // automatic framing, so use the validated, identical A/B geometry bounds.
+          viewer.cameraTarget = "6.043735675m 1.72500008m -6.800582221m";
+          viewer.cameraOrbit = "45deg 70deg 24m";
+          viewer.jumpCameraToGoal();
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          const resources = performance.getEntriesByType("resource")
+            .filter((entry) => entry.name.includes("heavy-") || entry.name.includes("basis_transcoder"))
+            .map((entry) => ({
+              name: entry.name.split("/").pop(),
+              durationMs: Math.round(entry.duration),
+              transferBytes: entry.transferSize,
+              encodedBytes: entry.encodedBodySize,
+            }));
+          Object.assign(state, {
+            status: "ready",
+            loadEventMs,
+            firstUsableFrameMs: Math.round(performance.now() - startedAt),
+            modelIsVisible: viewer.modelIsVisible,
+            dimensions: viewer.getDimensions(),
+            cameraTarget: viewer.getCameraTarget(),
+            cameraOrbit: viewer.getCameraOrbit(),
+            capabilities: capabilities(),
+            actualTextureFormats: collectActualTextureFormats(viewer),
+            resources,
+          });
+          renderStatus();
+        });
+      });
+
+      function renderStatus() {
+        document.getElementById("status").textContent = JSON.stringify(state, null, 2);
+      }
+      addEventListener("DOMContentLoaded", () => {
+        document.querySelector(`[data-variant="${variant}"]`).setAttribute("aria-current", "true");
+        renderStatus();
+      });
+    </script>
+  </head>
+  <body>
+    <model-viewer id="viewer" camera-controls enable-pan interaction-prompt="none"
+      camera-orbit="45deg 70deg 24m" camera-target="6.043735675m 1.72500008m -6.800582221m"
+      min-camera-orbit="auto auto 0.01m" max-camera-orbit="auto auto 3000000m"
+      environment-image="neutral" tone-mapping="neutral"
+      exposure="1.3" shadow-intensity="0.7" shadow-softness="1.1"></model-viewer>
+    <aside>
+      <nav>
+        <a data-variant="webp" href="/?textureVariant=webp">WebP baseline</a>
+        <a data-variant="ktx2" href="/?textureVariant=ktx2">KTX2 UASTC</a>
+      </nav>
+      <div id="status">Starting…</div>
+    </aside>
+  </body>
+</html>

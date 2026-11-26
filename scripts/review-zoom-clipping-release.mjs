@@ -1,0 +1,16 @@
+import {readFile,writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import assert from 'node:assert/strict';
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const root='dist/desktop-zoom-clipping-release',manifest=JSON.parse(await readFile(root+'/manifest.json'));
+for(const f of manifest.files)assert.equal(sha(await readFile(root+'/payload/'+f.path)),f.sha256);
+for(const f of manifest.preservedBaseline)assert.equal(sha(await readFile('.wrangler/clipping-rollout/live/'+f.path)),f.sha256);
+const base=await readFile('.wrangler/clipping-rollout/live/app.js','utf8'),app=await readFile(root+'/payload/app.js','utf8');
+const old='modelViewer.addEventListener("wheel", () => {\n  userNavigationStarted = true;\n}, { passive: true });';
+const marker='window.addEventListener("wheel", (event) => {\n  if (event.composedPath().includes(modelViewer)) userNavigationStarted = true;\n}, { capture: true, passive: true });';
+assert.equal(app.replace(marker,old).replace('\n// Desktop anchored dolly; native touch/pinch and explicit rollback remain available.\nif (new URLSearchParams(location.search).get("legacyZoom") !== "1") {\n  void import("./zoom-wheel.js");\n}\n',''),base);
+assert.equal(sha(await readFile(root+'/payload/zoom-wheel.js')),sha(await readFile('dist/desktop-zoom-release/payload/zoom-wheel.js')));
+for(const [p,h] of Object.entries(JSON.parse(await readFile('.wrangler/clipping-release/zoom-before.json'))))assert.equal(sha(await readFile(p)),h);
+assert.equal(sha(await readFile(root+'/'+manifest.zip.path)),manifest.zip.sha256);
+for(const n of ['zoom-wheel.js','zoom-interaction.js'])assert.ok(!/__zoomPerf|zoomDebug|prototype-step|requestAnimationFrame/.test(await readFile(root+'/payload/'+n,'utf8')));
+console.log('PASS: only two zoom app hunks; clipping preserved; wheel unchanged; old bundle untouched; payload hashes verified');

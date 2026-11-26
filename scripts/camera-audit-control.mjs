@@ -1,0 +1,17 @@
+import {NodeIO} from '@gltf-transform/core';
+import {ALL_EXTENSIONS} from '@gltf-transform/extensions';
+import {uninstance} from '@gltf-transform/functions';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {analyzeGLB} from './glb-utils.mjs';
+const dir='experimental/camera-audit/control';
+await mkdir(dir,{recursive:true});
+const io=new NodeIO().registerExtensions(ALL_EXTENSIONS);
+const document=await io.read('dist/current/model.glb');
+await document.transform(uninstance());
+await io.write(`${dir}/model.glb`,document);
+const [before,after]=await Promise.all([analyzeGLB('dist/current/model.glb'),analyzeGLB(`${dir}/model.glb`)]);
+await writeFile('experimental/camera-audit/control-comparison.json',JSON.stringify({before,after},null,2));
+const metadata=JSON.parse(await readFile('dist/current/metadata.json','utf8'));
+metadata.extensions.used=metadata.extensions.used.filter(name=>name!=='EXT_mesh_gpu_instancing');
+await writeFile(`${dir}/metadata.json`,JSON.stringify(metadata,null,2));
+console.log('Control created without changing source or production artifact. Analysis saved.');

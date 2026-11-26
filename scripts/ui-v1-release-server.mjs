@@ -1,0 +1,10 @@
+import fs from 'node:fs/promises';
+const root='.wrangler/ui-v1-release';
+for(const name of ['styles.css','sketch.css','sketch-controller.js','viewer-shell.js'])await fs.copyFile(root+'/extracted/'+name,root+'/candidate/'+name);
+await fs.mkdir(root+'/evidence',{recursive:true});
+let source=await fs.readFile('.wrangler/ui-v1/server.mjs','utf8');
+source=source.replaceAll(".wrangler/zoom-rollout/live/",root+'/candidate/').replace("root='.wrangler/ui-v1'",`root='${root}'`);
+source=source.replace("b=await fs.readFile(u.searchParams.get('ui')==='before'&&name!=='viewer-shell.js'?'.wrangler/ui-v1/before/'+name:name);","b=await fs.readFile(root+'/candidate/'+name);");
+source=source.replace('listen(8410','listen(8411');
+await fs.writeFile(root+'/server.mjs',source);
+await import('../.wrangler/ui-v1-release/server.mjs');

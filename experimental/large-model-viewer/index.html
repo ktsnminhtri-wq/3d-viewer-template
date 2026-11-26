@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#e7e7e5" />
+    <title>Large Model Performance Prototype</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://unpkg.com/three@0.180.0/build/three.module.js",
+          "three/addons/": "https://unpkg.com/three@0.180.0/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <main id="viewer">
+      <canvas id="canvas" aria-label="Experimental Three.js architectural viewer"></canvas>
+
+      <header class="toolbar">
+        <div class="toolbar__group" aria-label="Artifact variant">
+          <a id="baselineLink" class="chip" href="?variant=baseline">Baseline</a>
+          <a id="partitionedLink" class="chip" href="?variant=instanced">Current instanced</a>
+          <a id="instancedLink" class="chip" href="?variant=full-edges">Full edges</a>
+          <a id="noEdgesLink" class="chip" href="?variant=no-edges">No edges</a>
+          <a id="reducedEdgesLink" class="chip" href="?variant=reduced-edges">Reduced edges</a>
+          <a id="consolidatedLink" class="chip" href="?variant=consolidated">Reduced + merged</a>
+          <a id="productionLink" class="chip" href="?variant=production">Production</a>
+        </div>
+        <div class="toolbar__group" id="partitionControls" aria-label="Visible blocks">
+          <button class="chip" type="button" data-partition="all" aria-pressed="true">All</button>
+          <button class="chip" type="button" data-partition="A" aria-pressed="false">A</button>
+          <button class="chip" type="button" data-partition="B" aria-pressed="false">B</button>
+          <button class="chip" type="button" data-partition="C" aria-pressed="false">C</button>
+          <button class="chip" type="button" data-partition="D" aria-pressed="false">D</button>
+          <button class="chip" type="button" data-partition="E" aria-pressed="false">E</button>
+        </div>
+        <label class="select-label">
+          Quality
+          <select id="qualitySelect">
+            <option value="auto">Auto</option>
+            <option value="high">High</option>
+            <option value="balanced">Balanced</option>
+            <option value="mobile">Mobile</option>
+          </select>
+        </label>
+        <button id="resetButton" class="chip" type="button">Reset view</button>
+        <a class="chip" href="/current/?model=../artifact/baseline.glb" target="_blank" rel="noreferrer">Current viewer</a>
+      </header>
+
+      <aside class="metrics" aria-live="polite">
+        <strong>Runtime metrics</strong>
+        <dl>
+          <dt>Variant</dt><dd id="metricVariant">—</dd>
+          <dt>Profile</dt><dd id="metricProfile">—</dd>
+          <dt>Visible</dt><dd id="metricVisible">—</dd>
+          <dt>Draw calls</dt><dd id="metricCalls">—</dd>
+          <dt>Triangles</dt><dd id="metricTriangles">—</dd>
+          <dt>Geometries</dt><dd id="metricGeometries">—</dd>
+          <dt>Textures</dt><dd id="metricTextures">—</dd>
+          <dt>Load</dt><dd id="metricLoad">—</dd>
+          <dt>First frame</dt><dd id="metricFirstFrame">—</dd>
+          <dt>Interaction FPS</dt><dd id="metricFps">—</dd>
+          <dt>Bounds</dt><dd id="metricBounds">—</dd>
+        </dl>
+      </aside>
+
+      <section class="hit-readout" id="hitReadout" aria-live="polite">
+        Tap model to inspect instance hit.
+      </section>
+
+      <section class="loading" id="loadingPanel" aria-live="polite">
+        <div class="spinner" aria-hidden="true"></div>
+        <strong id="loadingTitle">Loading experimental artifact…</strong>
+        <span id="loadingDetail">0%</span>
+      </section>
+
+      <section class="error" id="errorPanel" hidden>
+        <strong>Prototype could not start</strong>
+        <p id="errorMessage"></p>
+      </section>
+    </main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

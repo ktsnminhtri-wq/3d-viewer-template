@@ -1,0 +1,9 @@
+import{readFile,writeFile}from'node:fs/promises';import assert from'node:assert/strict';
+const d=JSON.parse(await readFile('.wrangler/school-blocker/result.json'));
+for(const r of d.records){assert.ok(r.hit&&r.depth>=-1&&r.depth<=1,r.label+' visible render clip');assert.ok(!r.contextLost);assert.ok(Object.values(r.target).every(Number.isFinite));assert.ok(r.near>0&&r.far>r.near);}
+const face=d.records.find(r=>r.label==='face'),wheel=d.records.find(r=>r.label==='face-wheel');assert.equal(face.viewMode,'face');assert.equal(wheel.viewMode,'face');assert.ok(face.alignment>.999,'face alignment');assert.ok(wheel.alignment>.999,'face-wheel alignment');
+assert.ok(Math.hypot(...['x','y','z'].map(k=>face.target[k]-d.confirmed.position[k]))<d.diagonal*1e-6,'target confirmed hit');assert.ok(Math.abs(face.fieldOfView-1)<1e-6&&Math.abs(wheel.fieldOfView-1)<1e-6);
+for(const [label,mode,fov]of [['face-to-perspective','perspective',35],['perspective-to-iso','iso',1],['iso-to-perspective','perspective',35]]){const r=d.records.find(r=>r.label===label);assert.equal(r.viewMode,mode);assert.ok(Math.abs(r.fieldOfView-fov)<1e-6);}
+assert.ok(d.idle.durationMs>=30000);const tail=d.idle.events.filter(e=>e.ms>=d.idle.durationMs-6000);assert.equal(tail.length,0,'last6s activity zero');
+const summary={result:'PASS',face:{pixel:[d.confirmed.x,d.confirmed.y],position:d.confirmed.position,alignment:face.alignment,depth:face.depth},records:d.records.map(r=>({label:r.label,mode:r.viewMode,fov:r.fieldOfView,depth:r.depth,alignment:r.alignment})),idle:{durationMs:d.idle.durationMs,events:d.idle.events,lastActivityMs:Math.max(0,...d.idle.events.map(e=>e.ms)),quietTailMs:d.idle.durationMs-Math.max(0,...d.idle.events.map(e=>e.ms)),finalRenders:d.idle.samples.at(-1).renderCount,finalCameraEvents:d.idle.samples.at(-1).cameraEvents}};
+await writeFile('.wrangler/school-blocker/summary.json',JSON.stringify(summary,null,2));console.log(JSON.stringify(summary,null,2));

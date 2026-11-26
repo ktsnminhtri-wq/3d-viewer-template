@@ -1,0 +1,31 @@
+import fs from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {assertPublishedArtifactMetadata} from './published-artifact-validation.mjs';
+const root='.wrangler/mobile-phase-a';
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const metadataBytes=await fs.readFile('dist/current/metadata.json');
+const metadata=JSON.parse(metadataBytes);
+assertPublishedArtifactMetadata(metadata);
+const model=await fs.readFile('dist/current/model.glb');
+assert.equal(model.length,metadata.output.sizeBytes);
+assert.equal(sha(model),metadata.output.sha256);
+assert.equal(sha(model),'4105a14da4aa3d6e5df07e1cec3d735df102b823f3116f11fde5783b8128860d');
+assert.equal(model.readUInt32LE(0),0x46546c67);
+assert.equal(model.readUInt32LE(8),model.length);
+const manifest=JSON.parse(await fs.readFile(root+'/manifest.json'));
+await fs.writeFile(root+'/manifest-before-a2.json',JSON.stringify(manifest,null,2));
+const folder='/shared/heavy/dist/current/';
+await fs.mkdir(root+'/site'+folder,{recursive:true});
+for(const [name,bytes] of [['model.glb',model],['metadata.json',metadataBytes]]) {
+  await fs.writeFile(root+'/site'+folder+name,bytes);
+  assert.equal(sha(await fs.readFile(root+'/site'+folder+name)),sha(bytes));
+  const entry={route:folder+name,bytes:bytes.length,sha256:sha(bytes),source:'dist/current/'+name};
+  const existing=manifest.records.findIndex(r=>r.route===entry.route);
+  if(existing<0)manifest.records.push(entry);else manifest.records[existing]=entry;
+  console.log(JSON.stringify(entry));
+}
+manifest.phaseA2={preparedAt:new Date().toISOString(),validated:true,sourceModelUnchanged:true,iPhone5towers:'User reports full model display on A and B; repeated protocol not independently verified'};
+await fs.writeFile(root+'/manifest.json',JSON.stringify(manifest,null,2));
+assert.equal(sha(await fs.readFile('dist/current/model.glb')),metadata.output.sha256);
+assert.equal(sha(await fs.readFile('dist/current/metadata.json')),sha(metadataBytes));
