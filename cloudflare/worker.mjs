@@ -1,3 +1,7 @@
+import { assertPublishedArtifactMetadata } from "../scripts/published-artifact-validation.mjs";
+import { requireUser } from "./auth.mjs";
+import { reviewRoute } from "./review.mjs";
+
 const LEASE_MS = 20 * 60 * 1000;
 const SIGNED_URL_SECONDS = 60 * 60;
 let schemaReady;
@@ -19,6 +23,7 @@ const SCHEMA_STATEMENTS = [`CREATE TABLE IF NOT EXISTS projects (
   error TEXT,
   optimized_key TEXT,
   metadata_key TEXT,
+  thumbnail_key TEXT,
   source_sha TEXT,
   output_sha TEXT,
   source_size INTEGER,
@@ -87,7 +92,7 @@ async function parseJSON(request) {
 }
 
 async function parseOptionalJSON(request) {
-  if (Number(request.headers.get("Content-Length") || 0) === 0) return {};
+  if (!request.body) return {};
   return parseJSON(request);
 }
 
@@ -130,7 +135,7 @@ function encodedObjectPath(key) {
   return key.split("/").map(encodeRFC3986).join("/");
 }
 
-async function presignR2(env, method, key, expires = SIGNED_URL_SECONDS, contentType = null) {
+export async function presignR2(env, method, key, expires = SIGNED_URL_SECONDS, contentType = null) {
   const endpoint = String(env.R2_ENDPOINT || `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`).replace(/\/$/, "");
   if (!env.R2_ACCESS_KEY_ID || !env.R2_SECRET_ACCESS_KEY || !env.R2_BUCKET) {
     throw httpError(500, "R2 signing credentials are not configured.");
@@ -218,6 +223,12 @@ async function requireProjectEditor(request, env, projectId) {
   if (!validId(projectId)) throw httpError(400, "Project ID is invalid.");
   const project = await env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(projectId).first();
   if (!project) throw httpError(404, "Project was not found.");
+  if (project.owner_user_id) {
+    const user = await requireUser(request, env);
+    if (user.id !== project.owner_user_id) throw httpError(403, "Only the project owner can edit this project.");
+    return project;
+  }
+  // Unclaimed legacy projects keep their existing capability until migration.
   const token = request.headers.get("X-Project-Token") || "";
   if (!token || await sha256Text(token) !== project.edit_token_hash) throw httpError(403, "Project edit token is invalid.");
   return project;
@@ -232,6 +243,22 @@ function jobKeys(projectId, jobId) {
     sourceKey: `projects/${projectId}/source/source.glb`,
     optimizedKey: `projects/${projectId}/current/${jobId}/model.glb`,
     metadataKey: `projects/${projectId}/current/${jobId}/metadata.json`,
+    thumbnailKey: `projects/${projectId}/current/${jobId}/thumbnail.webp`,
+  };
+}
+
+function publicViewerMetadata(metadata) {
+  const numericFields = (object, fields) => Object.fromEntries(fields
+    .filter(key => Number.isFinite(object?.[key])).map(key => [key, object[key]]));
+  const bounds = Object.fromEntries(["min", "max", "size", "center", "cameraTarget"]
+    .filter(key => Array.isArray(metadata.bounds?.[key]) && metadata.bounds[key].length === 3 && metadata.bounds[key].every(Number.isFinite))
+    .map(key => [key, metadata.bounds[key]]));
+  return {
+    schemaVersion: metadata.schemaVersion,
+    validation: { passed: metadata.validation?.passed === true },
+    bounds,
+    counts: numericFields(metadata.counts, ["scenes", "nodes", "meshes", "meshInstances", "primitives", "drawCalls", "storedTriangles", "renderedTriangles", "materials", "textures", "animations"]),
+    textures: numericFields(metadata.textures, ["totalBytes", "maxWidth", "maxHeight", "transparentCount", "oversizedCount", "duplicateCount", "estimatedGPUBytesRGBA8WithMipmaps"]),
   };
 }
 
@@ -242,6 +269,11 @@ async function projectState(env, projectId) {
   const job = await env.DB.prepare(
     "SELECT * FROM jobs WHERE project_id = ? ORDER BY created_at DESC LIMIT 1",
   ).bind(projectId).first();
+  const currentJob = project.current_job_id
+    ? await env.DB.prepare(
+      "SELECT id, thumbnail_key FROM jobs WHERE id = ? AND status = 'READY'",
+    ).bind(project.current_job_id).first()
+    : null;
   return {
     projectId,
     projectName: project.name || "Untitled Project",
@@ -256,6 +288,8 @@ async function projectState(env, projectId) {
     sourceSha: job?.source_sha ?? null,
     outputSha: job?.output_sha ?? null,
     ready: Boolean(project.current_job_id),
+    thumbnailAvailable: Boolean(currentJob?.thumbnail_key),
+    thumbnailVersion: currentJob?.thumbnail_key ? currentJob.id : null,
     updatedAt: project.updated_at ?? job?.updated_at ?? project.created_at,
   };
 }
@@ -285,11 +319,35 @@ async function handleDevObject(request, env, key) {
 }
 
 async function route(request, env) {
-  await ensureSchema(env);
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/$/, "") || "/";
 
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+
+  // Read-only capability URLs, isolated from project/job records. No listing route.
+  const testArtifact = path.match(/^\/api\/test-models\/(\d{8}-\d{6}-[a-z0-9-]{1,60}-[a-f0-9]{32})\/(model\.glb|metadata\.json)$/);
+  if (testArtifact && request.method === "GET") {
+    const prefix = `test-models/${testArtifact[1]}`;
+    const report = await env.MODELS.get(`${prefix}/metadata.json`);
+    if (!report) throw httpError(404, "Test artifact is not ready.");
+    const metadata = await report.json();
+    try { assertPublishedArtifactMetadata(metadata); }
+    catch { throw httpError(409, "Test artifact validation failed."); }
+    const model = await env.MODELS.head(`${prefix}/model.glb`);
+    if (!model || model.size !== metadata.output.sizeBytes) throw httpError(409, "Test artifact is incomplete.");
+    const object = testArtifact[2] === "metadata.json" ? { body: JSON.stringify(metadata) } : await env.MODELS.get(`${prefix}/model.glb`);
+    if (!object) throw httpError(404, "Test artifact is unavailable.");
+    const headers = new Headers(corsHeaders(request, env));
+    headers.set("Content-Type", testArtifact[2] === "model.glb" ? "model/gltf-binary" : "application/json");
+    headers.set("Cache-Control", "no-store");
+    headers.set("X-Content-Type-Options", "nosniff");
+    return new Response(object.body, { headers });
+  }
+
+  if (path.startsWith("/api/test-models")) throw httpError(404, "Not found.");
+  await ensureSchema(env);
+  const review = await reviewRoute(request, env, path);
+  if (review) return json(request, env, review);
   if (path === "/api/health" && request.method === "GET") {
     return json(request, env, { ok: true, service: "architectural-model-cloud-mvp", devMode: env.DEV_MODE === "true" });
   }
@@ -298,6 +356,7 @@ async function route(request, env) {
   if (devObject) return handleDevObject(request, env, decodeURIComponent(devObject[1]));
 
   if (path === "/api/projects/list" && request.method === "POST") {
+    const user = await requireUser(request, env);
     const body = await parseJSON(request);
     if (!Array.isArray(body.projects) || body.projects.length > 100) {
       throw httpError(400, "projects must be an array with at most 100 entries.");
@@ -305,7 +364,8 @@ async function route(request, env) {
     const projects = [];
     for (const item of body.projects) {
       if (!validId(item?.projectId) || typeof item?.editToken !== "string") continue;
-      const project = await env.DB.prepare("SELECT edit_token_hash FROM projects WHERE id = ?").bind(item.projectId).first();
+      const project = await env.DB.prepare("SELECT edit_token_hash, owner_user_id FROM projects WHERE id = ?").bind(item.projectId).first();
+      if (project?.owner_user_id && project.owner_user_id !== user.id) continue;
       if (!project || await sha256Text(item.editToken) !== project.edit_token_hash) continue;
       projects.push(await projectState(env, item.projectId));
     }
@@ -314,19 +374,67 @@ async function route(request, env) {
   }
 
   if (path === "/api/projects" && request.method === "POST") {
+    const user = await requireUser(request, env);
     const body = await parseOptionalJSON(request);
     const projectId = crypto.randomUUID();
     const editToken = `${crypto.randomUUID()}${crypto.randomUUID().replaceAll("-", "")}`;
     const createdAt = isoNow();
     const name = projectName(body.name);
     await env.DB.prepare(
-      "INSERT INTO projects (id, edit_token_hash, created_at, name, updated_at) VALUES (?, ?, ?, ?, ?)",
-    ).bind(projectId, await sha256Text(editToken), createdAt, name, createdAt).run();
-    return json(request, env, { projectId, projectName: name, editToken, createdAt, updatedAt: createdAt }, 201);
+      "INSERT INTO projects (id, edit_token_hash, created_at, name, updated_at, owner_user_id) VALUES (?, ?, ?, ?, ?, ?)",
+    ).bind(projectId, await sha256Text(editToken), createdAt, name, createdAt, user.id).run();
+    return json(request, env, { projectId, projectName: name, createdAt, updatedAt: createdAt }, 201);
+  }
+
+  if (path === "/api/auth/session" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return json(request, env, { user: { id: user.providerSubject } });
+  }
+
+  if (path === "/api/projects" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    const { results } = await env.DB.prepare("SELECT id FROM projects WHERE owner_user_id = ? ORDER BY updated_at DESC, id")
+      .bind(user.id).all();
+    const projects = await Promise.all(results.map(row => projectState(env, row.id)));
+    return json(request, env, { projects });
+  }
+
+  const claimRequest = path.match(/^\/api\/projects\/([^/]+)\/claim$/);
+  if (claimRequest && request.method === "POST") {
+    const user = await requireUser(request, env);
+    const projectId = claimRequest[1];
+    if (!validId(projectId)) throw httpError(400, "Project ID is invalid.");
+    const project = await env.DB.prepare("SELECT owner_user_id, edit_token_hash FROM projects WHERE id = ?").bind(projectId).first();
+    if (!project) throw httpError(404, "Project was not found.");
+    if (project.owner_user_id === user.id) return json(request, env, { claimed: true, projectId });
+    if (project.owner_user_id) throw httpError(403, "Project already belongs to another account.");
+    const token = request.headers.get("X-Project-Token") || "";
+    if (!token || await sha256Text(token) !== project.edit_token_hash) throw httpError(403, "Legacy edit ownership must be proven.");
+    // Compare-and-set makes competing claims atomic; a second account cannot steal ownership.
+    const result = await env.DB.prepare("UPDATE projects SET owner_user_id = ? WHERE id = ? AND owner_user_id IS NULL AND edit_token_hash = ?")
+      .bind(user.id, projectId, project.edit_token_hash).run();
+    if (!result.meta.changes) {
+      const current = await env.DB.prepare("SELECT owner_user_id FROM projects WHERE id = ?").bind(projectId).first();
+      if (current?.owner_user_id !== user.id) throw httpError(409, "Project was claimed by another account.");
+    }
+    return json(request, env, { claimed: true, projectId });
+  }
+
+  const privateProject = path.match(/^\/api\/projects\/([^/]+)\/manage$/);
+  if (privateProject && request.method === "GET") {
+    const user = await requireUser(request, env);
+    const project = await env.DB.prepare("SELECT owner_user_id FROM projects WHERE id = ?").bind(privateProject[1]).first();
+    if (!project || project.owner_user_id !== user.id) throw httpError(403, "Only the project owner can manage this project.");
+    return json(request, env, await projectState(env, privateProject[1]));
   }
 
   const projectStatus = path.match(/^\/api\/projects\/([^/]+)$/);
-  if (projectStatus && request.method === "GET") return json(request, env, await projectState(env, projectStatus[1]));
+  if (projectStatus && request.method === "GET") {
+    const state = await projectState(env, projectStatus[1]);
+    // Public viewer needs only the READY pointer, never source/job/private identity.
+    return json(request, env, { projectId: state.projectId, projectName: state.projectName,
+      ready: state.ready, currentJobId: state.currentJobId });
+  }
 
   const uploadRequest = path.match(/^\/api\/projects\/([^/]+)\/uploads$/);
   if (uploadRequest && request.method === "POST") {
@@ -382,6 +490,9 @@ async function route(request, env) {
   if (modelRequest && request.method === "GET") {
     const project = await env.DB.prepare("SELECT current_job_id FROM projects WHERE id = ?").bind(modelRequest[1]).first();
     if (!project?.current_job_id) throw httpError(404, "This project has no READY model.");
+    // When a viewer pins a revision, never serve a different artifact under it.
+    const requestedRevision = url.searchParams.get("v");
+    if (requestedRevision && requestedRevision !== project.current_job_id) throw httpError(409, "Model revision changed; reopen the project.");
     const job = await env.DB.prepare(
       "SELECT optimized_key, output_sha FROM jobs WHERE id = ? AND status = 'READY'",
     ).bind(project.current_job_id).first();
@@ -396,14 +507,36 @@ async function route(request, env) {
     return new Response(object.body, { headers });
   }
 
+  const thumbnailRequest = path.match(/^\/api\/projects\/([^/]+)\/thumbnail\/([^/]+)$/);
+  if (thumbnailRequest && request.method === "GET") {
+    const [projectId, jobId] = thumbnailRequest.slice(1);
+    if (!validId(projectId) || !validId(jobId)) throw httpError(400, "Project or job ID is invalid.");
+    const project = await env.DB.prepare("SELECT current_job_id FROM projects WHERE id = ?").bind(projectId).first();
+    if (!project || project.current_job_id !== jobId) throw httpError(404, "Current project thumbnail is unavailable.");
+    const job = await env.DB.prepare(
+      "SELECT thumbnail_key FROM jobs WHERE id = ? AND project_id = ? AND status = 'READY'",
+    ).bind(jobId, projectId).first();
+    const object = job?.thumbnail_key ? await env.MODELS.get(job.thumbnail_key) : null;
+    if (!object) throw httpError(404, "Current project thumbnail is unavailable.");
+    const headers = new Headers(corsHeaders(request, env));
+    object.writeHttpMetadata(headers);
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    headers.set("Content-Type", "image/webp");
+    headers.set("ETag", object.httpEtag);
+    return new Response(object.body, { headers });
+  }
+
   const metadataRequest = path.match(/^\/api\/projects\/([^/]+)\/(?:metadata|metadata\.json)$/);
   if (metadataRequest && request.method === "GET") {
     const project = await env.DB.prepare("SELECT current_job_id FROM projects WHERE id = ?").bind(metadataRequest[1]).first();
     if (!project?.current_job_id) throw httpError(404, "This project has no READY metadata.");
+    const requestedRevision = url.searchParams.get("v");
+    if (requestedRevision && requestedRevision !== project.current_job_id) throw httpError(409, "Model revision changed; reopen the project.");
     const job = await env.DB.prepare("SELECT metadata_key FROM jobs WHERE id = ? AND status = 'READY'").bind(project.current_job_id).first();
     const object = job?.metadata_key ? await env.MODELS.get(job.metadata_key) : null;
     if (!object) throw httpError(404, "READY metadata is unavailable.");
-    return new Response(object.body, { headers: { ...corsHeaders(request, env), "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" } });
+    const metadata = await object.json();
+    return json(request, env, publicViewerMetadata(metadata));
   }
 
   if (path === "/api/worker/jobs/claim" && request.method === "POST") {
@@ -457,8 +590,10 @@ async function route(request, env) {
     return json(request, env, {
       optimizedKey: keys.optimizedKey,
       metadataKey: keys.metadataKey,
+      thumbnailKey: keys.thumbnailKey,
       modelUploadUrl: await signedObjectURL(request, env, "PUT", keys.optimizedKey, "model/gltf-binary"),
       metadataUploadUrl: await signedObjectURL(request, env, "PUT", keys.metadataKey, "application/json"),
+      thumbnailUploadUrl: await signedObjectURL(request, env, "PUT", keys.thumbnailKey, "image/webp"),
       expiresIn: SIGNED_URL_SECONDS,
     });
   }
@@ -470,7 +605,12 @@ async function route(request, env) {
     const job = await env.DB.prepare("SELECT * FROM jobs WHERE id = ? AND status = 'PROCESSING'").bind(ready[1]).first();
     if (!job) throw httpError(409, "Job is not PROCESSING.");
     const keys = jobKeys(job.project_id, job.id);
-    const [model, metadataObject] = await Promise.all([env.MODELS.head(keys.optimizedKey), env.MODELS.get(keys.metadataKey)]);
+    const thumbnailUploaded = body.thumbnailUploaded === true;
+    const [model, metadataObject, thumbnail] = await Promise.all([
+      env.MODELS.head(keys.optimizedKey),
+      env.MODELS.get(keys.metadataKey),
+      thumbnailUploaded ? env.MODELS.head(keys.thumbnailKey) : null,
+    ]);
     if (!model || !metadataObject) throw httpError(409, "Uploaded output objects are incomplete.");
     let metadata;
     try {
@@ -478,18 +618,23 @@ async function route(request, env) {
     } catch {
       throw httpError(409, "Uploaded metadata is invalid JSON.");
     }
-    if (metadata.validation?.passed !== true) throw httpError(409, "Uploaded metadata did not pass validation.");
+    try {
+      assertPublishedArtifactMetadata(metadata);
+    } catch (error) {
+      throw httpError(409, error.message);
+    }
     if (metadata.source?.sha256 !== body.sourceSha || metadata.output?.sha256 !== body.outputSha) {
       throw httpError(409, "Worker SHA values do not match validated metadata.");
     }
     if (Number(metadata.output?.sizeBytes) !== model.size) throw httpError(409, "Uploaded model size does not match metadata.");
+    if (thumbnailUploaded && (!thumbnail || thumbnail.size <= 0)) throw httpError(409, "Uploaded thumbnail is unavailable.");
     const now = isoNow();
     await env.DB.batch([
       env.DB.prepare(`
-        UPDATE jobs SET status = 'READY', error = NULL, optimized_key = ?, metadata_key = ?,
+        UPDATE jobs SET status = 'READY', error = NULL, optimized_key = ?, metadata_key = ?, thumbnail_key = ?,
           source_sha = ?, output_sha = ?, output_size = ?, lease_expires_at = NULL, updated_at = ?
         WHERE id = ? AND status = 'PROCESSING'
-      `).bind(keys.optimizedKey, keys.metadataKey, body.sourceSha, body.outputSha, model.size, now, job.id),
+      `).bind(keys.optimizedKey, keys.metadataKey, thumbnailUploaded ? keys.thumbnailKey : null, body.sourceSha, body.outputSha, model.size, now, job.id),
       env.DB.prepare(
         "UPDATE projects SET current_job_id = ?, current_status = 'READY', updated_at = ? WHERE id = ?",
       ).bind(job.id, now, job.project_id),

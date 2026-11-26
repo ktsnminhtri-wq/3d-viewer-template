@@ -12,6 +12,7 @@
     "preview:lan": "node --max-old-space-size=4096 ./scripts/preview-server.mjs --lan",
     "deploy": "node --max-old-space-size=4096 ./scripts/deploy-model.mjs",
     "test-model": "node --max-old-space-size=8192 ./scripts/test-model.mjs",
+    "upload-test-model:r2": "node --max-old-space-size=8192 ./scripts/upload-test-model-r2.mjs",
     "deploy-model": "node --max-old-space-size=8192 ./scripts/deploy-current-model.mjs",
     "experimental:build": "node --max-old-space-size=8192 ./scripts/build-large-model-prototype.mjs",
     "experimental:preview": "node ./scripts/experimental-large-model-server.mjs",
@@ -22,7 +23,16 @@
     "cloud:deploy-api": "wrangler deploy",
     "cloud:build-frontend": "node ./scripts/build-cloud-frontend.mjs",
     "cloud:deploy-frontend": "node ./scripts/deploy-cloud-frontend.mjs",
-    "cloud-worker": "node --max-old-space-size=8192 ./scripts/cloud-worker.mjs"
+    "cloud-worker": "node --max-old-space-size=8192 ./scripts/cloud-worker.mjs",
+    "thumbnail:generate": "node ./scripts/generate-thumbnail.mjs",
+    "ktx2:representative": "node --max-old-space-size=4096 ./scripts/ktx2-prototype.mjs representative",
+    "ktx2:build": "node --max-old-space-size=8192 ./scripts/ktx2-prototype.mjs full",
+    "ktx2:preview": "node ./scripts/ktx2-prototype-server.mjs",
+    "ktx2:lan": "node ./scripts/ktx2-prototype-server.mjs --lan",
+    "ktx2:benchmark": "node ./scripts/ktx2-runtime-benchmark.mjs",
+    "test:published-validation": "node --test ./scripts/published-artifact-validation.test.mjs",
+    "test:cloud-ownership": "node --test ./scripts/cloud-ownership.test.mjs ./scripts/cloud-auth.test.mjs",
+    "test:cloud-shell": "node ./scripts/cloud-shell-browser.test.mjs"
   },
   "keywords": [],
   "author": "",
@@ -32,7 +42,12 @@
     "@gltf-transform/core": "^4.4.1",
     "@gltf-transform/extensions": "^4.4.1",
     "@gltf-transform/functions": "^4.4.1",
+    "@google/model-viewer": "^4.0.0",
     "sharp": "^0.35.3",
-    "wrangler": "^4.141.0"
+    "wrangler": "^4.141.0",
+    "ws": "^8.18.3"
+  },
+  "dependencies": {
+    "@clerk/backend": "^3.22.0"
   }
 }
