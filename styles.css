@@ -4,7 +4,7 @@
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     sans-serif;
   background: #e7e7e5;
-  color: #242524;
+  color: var(--ink, #1b1d1c);
   font-synthesis: none;
 }
 
@@ -549,4 +549,237 @@ model-viewer:focus-visible {
   .controls .view-mode-toggle button { min-width: 44px; }
   .controls .fov-panel .fov-presets button { min-height: 44px; }
   .fov-slider-row input { min-height: 44px; }
+}
+
+/* ==========================================================================
+   Unified Light Apple-style Glass Shell (beats spatial-ui.css specificity)
+   ========================================================================== */
+.viewer-shell.viewer-shell .viewer-topbar .viewer-home {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pill);
+  background: var(--glass-bg);
+  color: var(--ink);
+  box-shadow: var(--glass-shadow), var(--glass-highlight);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  transition: background-color 140ms ease, transform 120ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .viewer-shell.viewer-shell .viewer-topbar .viewer-home:hover {
+    background: rgb(255 255 255 / 78%);
+  }
+}
+
+.viewer-shell.viewer-shell .bottom-ui .controls {
+  gap: 4px;
+  max-width: 100%;
+  padding: 6px;
+  border: 1px solid var(--glass-border) !important;
+  border-radius: var(--radius-pill) !important;
+  background: var(--glass-bg) !important;
+  color: var(--ink) !important;
+  box-shadow: var(--glass-shadow), var(--glass-highlight) !important;
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+
+.viewer-shell.viewer-shell .camera-group {
+  gap: 4px;
+}
+
+.viewer-shell.viewer-shell .camera-group + .camera-group {
+  margin-left: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--glass-outline);
+}
+
+.viewer-shell.viewer-shell .controls .view-mode-toggle {
+  padding: 3px;
+  gap: 3px;
+  border: 1px solid var(--glass-outline);
+  border-radius: var(--radius-pill);
+  background: var(--control-bg);
+}
+
+.viewer-shell.viewer-shell .controls button {
+  min-height: 44px;
+  min-width: 44px;
+  border: 0 !important;
+  border-radius: var(--radius-pill) !important;
+  background: transparent;
+  color: var(--ink) !important;
+  font-weight: 500;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+}
+
+.viewer-shell.viewer-shell .controls .view-mode-toggle button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+}
+
+.viewer-shell.viewer-shell .controls button[aria-pressed="true"],
+.viewer-shell.viewer-shell .controls .view-mode-toggle button[aria-pressed="true"] {
+  background: var(--pressed-bg) !important;
+  color: var(--pressed-ink) !important;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 16%) !important;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .viewer-shell.viewer-shell .controls button:not(:disabled):not([aria-pressed="true"]):hover {
+    background: var(--control-hover);
+    box-shadow: none;
+  }
+}
+
+.viewer-shell.viewer-shell .controls button:focus-visible,
+.viewer-shell.viewer-shell .viewer-topbar .viewer-home:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 2px;
+}
+
+.viewer-shell.viewer-shell .view-mode-indicator {
+  min-height: 44px;
+  line-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--pressed-bg);
+  color: var(--pressed-ink);
+}
+
+.viewer-shell.viewer-shell .fov-panel {
+  padding: 14px;
+  border: 1px solid var(--glass-border);
+  border-radius: 22px;
+  background: var(--glass-bg);
+  color: var(--ink);
+  box-shadow: var(--glass-shadow), var(--glass-highlight);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+
+.viewer-shell.viewer-shell .fov-panel__header {
+  color: var(--ink);
+}
+
+.viewer-shell.viewer-shell .fov-panel__header output {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.viewer-shell.viewer-shell .controls .fov-panel .fov-presets button {
+  min-height: 44px;
+  background: var(--control-bg);
+}
+
+.viewer-shell.viewer-shell .fov-slider-row {
+  color: var(--ink-muted);
+}
+
+.viewer-shell.viewer-shell .fov-slider-row input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 44px;
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.viewer-shell.viewer-shell .fov-slider-row input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--slider-track);
+}
+
+.viewer-shell.viewer-shell .fov-slider-row input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -8px;
+  border-radius: 50%;
+  background: var(--slider-thumb);
+  border: 1px solid rgb(0 0 0 / 16%);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 24%);
+}
+
+.viewer-shell.viewer-shell .fov-slider-row input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--slider-track);
+}
+
+.viewer-shell.viewer-shell .fov-slider-row input[type="range"]::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--slider-thumb);
+  border: 1px solid rgb(0 0 0 / 16%);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 24%);
+}
+
+.viewer-shell.viewer-shell .hint {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+@media (max-width: 640px) {
+  .viewer-shell.viewer-shell .bottom-ui .controls {
+    padding: 4px;
+    gap: 2px;
+  }
+  .viewer-shell.viewer-shell .camera-group + .camera-group {
+    margin-left: 2px;
+    padding-left: 4px;
+  }
+  .viewer-shell.viewer-shell .controls .view-mode-toggle button {
+    padding: 0 8px;
+  }
+  .viewer-shell.viewer-shell .controls .fov-button {
+    min-width: 48px;
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 380px) {
+  .viewer-shell.viewer-shell .controls .view-mode-toggle button {
+    padding: 0 6px;
+    font-size: 11px;
+  }
+  .viewer-shell.viewer-shell .camera-group > button {
+    width: 44px;
+    padding-inline: 0;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .viewer-shell.viewer-shell .viewer-topbar .viewer-home,
+  .viewer-shell.viewer-shell .bottom-ui .controls,
+  .viewer-shell.viewer-shell .fov-panel {
+    background: var(--glass-bg-opaque) !important;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .viewer-shell.viewer-shell .viewer-topbar .viewer-home,
+  .viewer-shell.viewer-shell .bottom-ui .controls,
+  .viewer-shell.viewer-shell .fov-panel {
+    background: var(--glass-bg-opaque) !important;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .viewer-shell.viewer-shell .viewer-topbar .viewer-home,
+  .viewer-shell.viewer-shell .controls button {
+    transition: none !important;
+    animation: none !important;
+  }
 }

@@ -15,7 +15,7 @@
     if (!project.ready) throw new Error("Mô hình chưa sẵn sàng để xem.");
     const model = `${apiBase}/api/projects/${encodeURIComponent(projectId)}/model`;
     const viewer = new URL(viewerPath, location.href);
-    viewer.search = new URLSearchParams({ model, v: project.currentJobId || "ready" }).toString();
+    viewer.search = new URLSearchParams({ model, v: project.currentJobId || "ready", project: projectId, ...(params.get("api") ? { api: apiBase } : {}) }).toString();
     location.replace(viewer);
   }
 

@@ -17,10 +17,8 @@
     <link rel="stylesheet" href="./spatial-ui.css">
   </head>
   <body class="workspace-page">
-    <aside class="workspace-sidebar" id="workspaceNavigation" aria-label="Workspace navigation"><a class="brand" href="./cloud.html"><svg class="brand-cube" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 4h16v16H4zM8 4v16M12 4v16M16 4v16"/></svg><span>Tri Labs</span></a><p class="workspace-label">Workspace</p><nav><a href="./cloud.html" aria-current="page"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM10 4v16"/></svg>Projects</a></nav><div class="sidebar-foot"><strong>Architectural 3D Viewer</strong>A shared view of your design.</div></aside>
     <header class="topbar">
       <div class="topbar-inner">
-        <button type="button" class="sidebar-toggle" data-sidebar-toggle aria-controls="workspaceNavigation" aria-expanded="false" aria-label="Toggle navigation">☰</button>
         <div class="topbar-left">
           <a class="brand" href="./cloud.html" aria-label="Tri Labs Projects">
             <svg class="brand-cube" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -44,7 +42,6 @@
         </div>
 
         <div class="account-actions">
-          <div data-theme-switch></div>
           <button class="button button-dark" id="createProjectButton" type="button" hidden>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14"/>
@@ -86,7 +83,6 @@
       </section>
 
       <section id="dashboardView" aria-labelledby="dashboardTitle" hidden>
-        <section class="workspace-intro"><p class="eyebrow">Your architectural workspace</p><h2>Design in view.<br>Space to explore.</h2><p>Open your models, review the details and share a perspective.</p></section>
         <div class="projects-header">
           <div class="projects-title-row">
             <h1 id="dashboardTitle">Projects</h1>

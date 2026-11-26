@@ -124,16 +124,24 @@
     return status;
   }
 
+  function humanizeErrorMessage(message) {
+    const text = String(message || "");
+    if (/failed to fetch|networkerror|load failed|network request failed/i.test(text)) {
+      return "Không kết nối được máy chủ";
+    }
+    return text;
+  }
+
   function setNotice(element, message = "") {
     if (!element) return;
-    element.textContent = message;
+    element.textContent = humanizeErrorMessage(message);
     element.hidden = !message;
   }
 
   function viewerURL(project) {
     const model = `${apiBase}/api/projects/${encodeURIComponent(project.projectId)}/model`;
     const url = new URL(viewerPath, location.href);
-    url.search = new URLSearchParams({ model, v: project.currentJobId || "ready" }).toString();
+    url.search = new URLSearchParams({ model, v: project.currentJobId || "ready", project: project.projectId, ...(params.get("api") ? { api: apiBase } : {}) }).toString();
     return url.href;
   }
 
@@ -176,10 +184,9 @@
     card.setAttribute("role", "button");
     card.setAttribute("aria-label", `Open ${project.projectName}`);
 
-    // Thumbnail area
+    // Thumbnail area (16:10 hero)
     const thumbnail = document.createElement("div");
     thumbnail.className = "project-thumbnail";
-    thumbnail.append(makeStatus(project));
 
     if (project.ready) {
       const thumbnailSource = thumbnailURL(project);
@@ -197,14 +204,6 @@
       } else {
         thumbnail.append(createThumbnailPlaceholder());
       }
-
-      const openButton = document.createElement("a");
-      openButton.className = "card-open-btn card-viewer-link";
-      openButton.href = viewerURL(project);
-      openButton.textContent = "Open ↗";
-      openButton.title = "Open in 3D Viewer";
-      openButton.addEventListener("click", (event) => event.stopPropagation());
-      thumbnail.append(openButton);
     } else if (project.status === "PROCESSING" || project.status === "QUEUED") {
       const proc = document.createElement("div");
       proc.className = "thumbnail-processing";
@@ -222,7 +221,7 @@
       const fail = document.createElement("div");
       fail.className = "thumbnail-empty";
       fail.innerHTML = `
-        <span class="upload-pill-btn" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.25);">
+        <span class="upload-pill-btn" style="color: #dc2626; border-color: rgba(220, 38, 38, 0.25);">
           Processing failed
         </span>
         <span class="upload-subtext">Click to manage and retry</span>
@@ -242,7 +241,7 @@
       thumbnail.append(emptyZone);
     }
 
-    // Body area
+    // Body area: title, status dot + short status, relative updated time, hover/touch actions
     const body = document.createElement("div");
     body.className = "project-card-body";
 
@@ -251,39 +250,62 @@
     const title = document.createElement("h2");
     title.className = "project-card-title";
     title.textContent = project.projectName || "Untitled Project";
-    const filename = document.createElement("span");
-    filename.className = "project-card-filename";
-    filename.textContent = project.sourceFilename || (project.ready ? "model.glb" : "No model");
-    rowTop.append(title, filename);
+    rowTop.append(title);
 
     const rowBottom = document.createElement("div");
     rowBottom.className = "project-card-row-bottom";
+    const statusBadge = document.createElement("span");
+    statusBadge.className = "project-card-status";
+    statusBadge.dataset.status = project.ready ? "READY" : (project.status || "NO_MODEL");
+    const statusDot = document.createElement("span");
+    statusDot.className = "status-dot";
+    statusDot.setAttribute("aria-hidden", "true");
+    statusBadge.append(statusDot, document.createTextNode(statusLabel(project)));
+
     const meta = document.createElement("span");
     meta.className = "project-card-meta";
-    const sizeText = formatFileSize(project.outputSize || project.sourceSize);
-    const timeText = formatRelativeTime(project.updatedAt);
+    meta.textContent = formatRelativeTime(project.updatedAt) || "—";
+    rowBottom.append(statusBadge, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "project-card-actions";
     if (project.ready) {
-      meta.textContent = [sizeText, timeText].filter(Boolean).join(" · ") || timeText || "Ready";
-    } else if (project.status === "PROCESSING" || project.status === "QUEUED") {
-      meta.textContent = [sizeText, project.status === "QUEUED" ? "Queued" : "Optimizing"].filter(Boolean).join(" · ");
-    } else if (project.status === "FAILED") {
-      meta.textContent = "Processing failed";
-    } else {
-      meta.textContent = "Ready for scene upload";
+      const openButton = document.createElement("a");
+      openButton.className = "card-open-btn card-viewer-link";
+      openButton.href = viewerURL(project);
+      openButton.textContent = "Open ↗";
+      openButton.title = "Open in 3D Viewer";
+      openButton.addEventListener("click", (event) => event.stopPropagation());
+
+      const copyButton = document.createElement("button");
+      copyButton.type = "button";
+      copyButton.className = "card-copy-btn";
+      copyButton.textContent = "Copy link";
+      copyButton.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        try {
+          await navigator.clipboard.writeText(shareURL(project));
+          copyButton.textContent = "Copied";
+          setTimeout(() => { copyButton.textContent = "Copy link"; }, 1800);
+        } catch {
+          copyButton.textContent = "Copy link";
+        }
+      });
+      actions.append(openButton, copyButton);
     }
 
     // Retain card-link for test fixtures and keyboard navigation
     const link = document.createElement("a");
     link.className = "card-link";
     link.href = projectDetailURL(project.projectId);
-    link.textContent = "Manage Project";
-    rowBottom.append(meta, link);
+    link.textContent = "Manage";
+    actions.append(link);
 
-    body.append(rowTop, rowBottom);
+    body.append(rowTop, rowBottom, actions);
     card.append(thumbnail, body);
 
     card.addEventListener("click", (event) => {
-      if (event.target.closest(".card-open-btn")) return;
+      if (event.target.closest(".card-open-btn, .card-copy-btn, .card-link")) return;
       navigateToProject(project.projectId);
     });
     card.addEventListener("keydown", (event) => {
@@ -342,7 +364,17 @@
       }
     } catch (error) {
       if (generation !== routeGeneration || !currentUser) return;
-      setNotice(elements.dashboardError, error.message);
+      const msg = humanizeErrorMessage(error.message);
+      elements.dashboardError.replaceChildren();
+      const text = document.createElement("span");
+      text.textContent = msg;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "button";
+      retry.textContent = "Retry";
+      retry.addEventListener("click", () => loadDashboard());
+      elements.dashboardError.append(text, retry);
+      elements.dashboardError.hidden = false;
       pollTimer = setTimeout(loadDashboard, 10000);
     }
   }
