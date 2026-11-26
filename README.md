@@ -97,7 +97,7 @@ dist/
     └── metadata.json
 ```
 
-`metadata.json` chứa SHA-256, kích thước byte, complexity class, optimization path, timing từng stage, counts trước/sau, bounds, texture summary, extensions, profile và validation warnings. File không chứa timestamp, đường dẫn máy, Git metadata hoặc nhãn do AI tạo. Các count và lựa chọn path là deterministic; timing là số đo thực tế nên có thể thay đổi nhẹ giữa các lần chạy.
+`metadata.json` chứa SHA-256, kích thước byte, complexity class, optimization path, timing từng stage, counts trước/sau, bounds, texture summary, extensions, profile và validation warnings. Trường `publisher` ghi `codeSha256` — hash nội dung các module publisher (đã chuẩn hóa xuống dòng) cùng phiên bản thư viện chúng dùng — để biết artifact được tạo bởi code nào mà không phụ thuộc Git. File không chứa timestamp, đường dẫn máy, Git metadata hoặc nhãn do AI tạo. Các count và lựa chọn path là deterministic; timing là số đo thực tế nên có thể thay đổi nhẹ giữa các lần chạy.
 
 Trong `dist/`, chỉ `dist/current/model.glb` và `dist/current/metadata.json` được phép đưa lên Git để GitHub Pages phục vụ đúng artifact đã kiểm định. Các artifact tạm hoặc output khác trong `dist/` vẫn bị loại khỏi Git. Deploy adapter đồng thời chép model đã kiểm định sang `model.glb` ở project root để giữ fallback tương thích cũ.
 
@@ -227,6 +227,7 @@ Publisher phân loại model bằng primitive, node, mesh, material, accessor, s
 
 - `SMALL`: cleanup tối thiểu; bỏ qua join, flatten và consolidation tốn phí.
 - `MEDIUM`: pipeline an toàn tiêu chuẩn.
+- `TEXTURE_HEAVY`: vẫn dùng pipeline an toàn tiêu chuẩn, nhưng được gắn nhãn riêng khi ít nhất ba tín hiệu texture/source/material vượt ngân sách để phản ánh đúng chi phí xử lý và GPU.
 - `LARGE`: exact material dedup rồi primitive consolidation theo mesh, prune, dedup có mục tiêu, flatten và instancing.
 - `HIGHLY_FRAGMENTED`: fast path giống `LARGE`, được chọn khi primitive/material/accessor vượt ngưỡng hoặc primitive rất nhỏ và phân mảnh.
 
@@ -257,12 +258,14 @@ Preflight và candidate validation kiểm tra:
 - accessor không chứa NaN/Infinity;
 - bounds hữu hạn;
 - rendered triangle count không đổi;
-- tổng số element `POSITION`, `NORMAL` và `TEXCOORD_0` theo scene không đổi;
+- số element `POSITION`, `NORMAL` và `TEXCOORD_0` thực sự được index tham chiếu theo scene không đổi; phần tử storage không dùng được phép compact nhưng phải tạo warning;
+- triangle phân bố theo primitive mode và core material properties không đổi;
 - bounds trước/sau không dịch chuyển vượt tolerance;
 - core material factors vẫn tồn tại;
 - layout các texture slot và texture transform vẫn tồn tại;
 - transparency được giữ khi có unique texture identity đáng tin cậy;
 - output texture không vượt giới hạn profile;
+- mọi payload JPEG/PNG/WebP đang được dùng phải giải mã được;
 - optimizer không thêm required extension ngoài allowlist của profile.
 
 Model có kích thước hoặc vị trí bất thường chỉ tạo warning nếu vẫn có thể publish an toàn.
@@ -515,16 +518,20 @@ https://app.tri-labs.com/view.html?project=<id>       share viewer-only
 https://app.tri-labs.com/viewer.html?model=<url>      viewer hiện tại
 ```
 
-Build production dùng allowlist trong `scripts/build-cloud-frontend.mjs`. Nó tạo `dist/cloud-pages`, đưa `cloud.html` thành trang root, giữ viewer hiện tại ở `viewer.html`, và không chép `.env`, source/optimized GLB, metadata nội bộ, Wrangler config hay package files. `cloud-config.js` được tạo riêng cho bundle với production API và không chứa secret.
+Bundle production được build **từ một commit Git**, không bao giờ từ working tree, nên phần đang sửa dở không thể lọt lên production. `scripts/build-cloud-frontend.mjs` lấy các trang công khai (`cloud.html` → `/` và `/cloud.html`, `index.html` → `/viewer.html`, `view.html`, `privacy.html`, `terms.html`) rồi tự lần theo `<script>`, stylesheet và `import` để lấy đúng các file chúng dùng. Module debug chỉ được đưa lên nếu viewer trong commit thật sự import chúng; build từ chối các tên debug/prototype, GLB, `.env`, Wrangler và package files. `cloud-config.js` được tạo từ `deploy/frontend.production.json`; build dừng hẳn nếu khóa Clerk trong đó không phải khóa production `pk_live_…`.
 
 Deploy frontend độc lập với publish model, Cloud API và GitHub:
 
 ```powershell
-npm run cloud:build-frontend
-npm run cloud:deploy-frontend
+# Dry run: build commit, so từng file với app.tri-labs.com, in CHANGED / NEW / REMOVED
+npm run cloud:deploy-frontend -- --ref <commit>
+# Deploy thật, sau đó tự kiểm tra từng file live khớp byte
+npm run cloud:deploy-frontend -- --ref <commit> --yes
 ```
 
-`wrangler.frontend.jsonc` chỉ cấu hình static assets và custom domain `app.tri-labs.com`. GitHub Pages cũ vẫn được giữ nguyên; frontend cloud không cần commit hoặc Git push để deploy. `ALLOWED_ORIGINS` của API và R2 CORS giữ localhost, GitHub Pages cũ và thêm chính xác `https://app.tri-labs.com`; không dùng wildcard.
+Sau mỗi lần deploy, `deploy/frontend-live.json` ghi commit và hash từng file đang live; hãy commit file này. Lần deploy sau bị từ chối nếu site live đã lệch khỏi bản ghi (tức có người deploy bằng cách khác) trừ khi thêm `--allow-drift` sau khi đã kiểm tra. `--record` chỉ ghi nhận một commit đã khớp hoàn toàn với live, không deploy. Commit `6d806c6` là mốc production ngày 26/10 và build lại đúng từng byte bản đang live.
+
+`wrangler.frontend.jsonc` chỉ cấu hình static assets và custom domain `app.tri-labs.com`. GitHub Pages cũ vẫn được giữ nguyên. `ALLOWED_ORIGINS` của API và R2 CORS giữ localhost, GitHub Pages cũ và thêm chính xác `https://app.tri-labs.com`; không dùng wildcard.
 
 Luồng production hằng ngày:
 
@@ -538,3 +545,89 @@ Mở https://app.tri-labs.com/
 ```
 
 MVP chưa phải worker 24/7: muốn xử lý liên tục trong tương lai cần chuyển cùng contract job/publisher sang máy Windows luôn bật, VM/container có đủ RAM và codec, hoặc một dịch vụ compute riêng. Việc đó không yêu cầu thay storage model hay frontend, nhưng phải bổ sung quản lý retry/dead-letter, monitoring, quotas và secret rotation.
+
+### Thumbnail dự án
+
+Sau khi model và metadata đã validate rồi upload, Windows worker tạo ảnh nhận diện bằng Chromium headless và `<model-viewer>` local. Ảnh dùng góc kiến trúc 3/4 cố định, camera fit theo bounds rồi hiệu chỉnh khoảng cách bằng vùng nội dung render; không dùng source camera, sketch, guide, dashboard UI hay dịch vụ AI. Output là WebP 640×400, quality 82, lưu riêng theo job:
+
+```text
+projects/<projectId>/current/<jobId>/thumbnail.webp
+```
+
+API chỉ phục vụ thumbnail của `current_job_id` qua URL bất biến theo job:
+
+```text
+GET /api/projects/<projectId>/thumbnail/<jobId>
+```
+
+Thumbnail là output không bắt buộc. Nếu Chrome không tồn tại, model quá lớn vượt timeout hoặc screenshot/upload lỗi, worker ghi `THUMBNAIL WARNING` rồi vẫn gọi READY cho model đã validate. Dashboard tự hiện placeholder trung tính. Job thay thế FAILED giữ nguyên `current_job_id`, vì vậy model và thumbnail READY trước đó vẫn hoạt động; job thay thế READY mới chuyển cả hai sang job mới.
+
+Các biến local tùy chọn:
+
+- `THUMBNAIL_TIMEOUT_MS`: timeout model load, mặc định 45000 ms.
+- `THUMBNAIL_BROWSER_PATH`: đường dẫn Chrome/Edge khi không nằm ở vị trí Windows thông dụng.
+- `THUMBNAIL_DISABLE=true`: tắt khẩn cấp thumbnail mà không tắt xử lý model.
+
+Chạy renderer độc lập để chẩn đoán:
+
+```powershell
+npm run thumbnail:generate -- "D:\Models\model.glb" ".\thumbnail.webp"
+```
+
+Worker in rõ các bước `PROCESSING MODEL`, `UPLOADING MODEL`, `GENERATING THUMBNAIL`, `UPLOADING THUMBNAIL`, `READY`. Nếu thumbnail lỗi, chuỗi kết thúc bằng `THUMBNAIL WARNING` rồi `READY`.
+
+### Texture memory gate
+
+Publisher giữ quality texture màu ở 82 và kích thước tối đa 2048 px. WebP dùng
+effort 4 (giá trị profile 67), vì benchmark texture PNG alpha 4096×4096 cho
+thấy thời gian encode giảm mạnh mà không thay đổi quality target. Sharp được
+chạy qua hàng đợi có giới hạn; mặc định chỉ có một tác vụ JS vì libvips đã tự
+song song hóa nội bộ. Texture WebP hợp lệ được pass-through. JPEG/PNG không quá
+lớn cũng được giữ lại nếu WebP không tiết kiệm ít nhất 2%; GLB hỗn hợp
+JPEG/PNG/WebP vẫn hợp lệ với `<model-viewer>`.
+
+`metadata.json` schema v3 có thêm `textureMemory`:
+
+- `encodedBytes`: byte texture nén nằm trong GLB.
+- `estimatedDecodedBytes`: ước lượng RGB/RGBA sau decode.
+- `estimatedWithMipmaps`: ước lượng decoded memory cộng mipmaps.
+- `riskClass`: LOW, MODERATE, HIGH hoặc EXTREME cho thiết bị Galaxy Tab S9-class.
+- `riskByDevice`: phân loại riêng cho phone, Galaxy Tab S9 và desktop.
+- `mobileSuitability`: SAFE, CAUTION hoặc HIGH_RISK.
+- `recommendedViewerProfile`: gợi ý profile viewer, không tự thay đổi renderer.
+
+Ngân sách tham chiếu là 256 MiB cho phone, 768 MiB cho Galaxy Tab S9-class và
+2 GiB cho desktop. LOW dùng tối đa 25% ngân sách, MODERATE tối đa 50%, HIGH tối
+đa 100%, và EXTREME vượt ngân sách. Đây là ước lượng texture riêng, không phải
+tổng RAM của tab/browser và không bao gồm geometry, framebuffer hay runtime JS.
+
+Memory gate chỉ cảnh báo. Nó không làm publish thất bại và không tự giảm quality,
+resolution, geometry hay tam giác. `TEST_MODEL.bat` in encoded/decoded/mipmap,
+mobile risk và profile gợi ý. Cloud worker ghi cảnh báo tương ứng vào job log.
+# R2 test model workflow (không dùng GitHub)
+
+Kéo file `.glb` thả lên `UPLOAD_TEST_MODEL_R2.bat`. Cửa sổ giữ mở cho đến khi hoàn tất và nhấn phím để đóng. Hoặc chạy:
+
+```powershell
+npm run upload-test-model:r2 -- "D:\Models\tower.glb"
+```
+
+Luồng: nguồn bất biến → publisher production → kiểm tra metadata, SHA, kích thước và glTF → `dist/current` → R2 → mở viewer production. Không có giới hạn GitHub 100 MiB, không commit/push và không ghi D1. File nguồn không bị thay đổi. Publisher thay thế artifact local hiện tại như workflow publish bình thường.
+
+Cấu hình local `.env` cần `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET=architectural-models` và `CLOUD_API_URL`. Endpoint được suy ra từ Account ID; không đưa credentials lên frontend.
+
+Artifact nằm trong `test-models/YYYYMMDD-HHmmss-source-name-<128-bit-random>/model.glb` và `metadata.json`. Bucket vẫn private. Worker chỉ đọc hai file này, kiểm tra metadata PASS và kích thước model; không có route listing hoặc D1. URL có ID ngẫu nhiên là quyền truy cập chia sẻ: bất kỳ ai nhận URL đều có thể xem, nên giữ URL riêng tư. Không tự động hết hạn; muốn thu hồi hãy xóa đúng prefix test trong R2 dashboard.
+
+Viewer: `https://app.tri-labs.com/viewer.html?model=<encoded-API-model-URL>&v=<output-SHA-short>`. Route Worker `/api/test-models/<testId>/model.glb` và `/metadata.json` cần được triển khai một lần. Không cần triển khai lại frontend. Viewer vẫn tải được model cross-origin; metadata của model remote hiện không dùng để chọn quality tự động.
+
+Log: `logs/upload-test-model-r2-last.log`, không ghi credentials hoặc URL ký S3. Publish/validation lỗi thì không upload; upload một phần thì báo chính xác key còn lại; lỗi kiểm tra URL thì giữ artifact và báo key để kiểm tra thủ công. Upload dùng disk-backed Blob, không buffer toàn bộ GLB.
+
+Trước upload, workflow tạo bản chụp tạm trên ổ đĩa, kiểm tra SHA/kích thước để tránh trộn dữ liệu khi có publish khác chạy đồng thời, và xóa bản chụp khi kết thúc.
+
+Các workflow cũ giữ riêng biệt: `TEST_MODEL.bat` preview local, `DEPLOY_MODEL.bat` deploy GitHub, `UPLOAD_TEST_MODEL_R2.bat` test R2. Không thêm publish lần hai trong workflow R2.
+
+## Product Shell: đăng nhập và project đa thiết bị
+
+Implementation local dùng Clerk session + D1 account ownership. Dashboard lấy project từ tài khoản; legacy edit token chỉ dùng để chuyển ownership có xác minh. Public share vẫn mở không cần đăng nhập. Cần tạo Clerk application, cấu hình bindings và chạy E2E trước rollout; chưa deploy sprint này.
+
+Xem [kiến trúc, setup, migration và hướng dẫn cross-device test](docs/PRODUCT_SHELL_AUTH.md). Chạy `npm run test:cloud-ownership` cho API integration và `npm run test:cloud-shell` cho UI smoke bằng fixtures.

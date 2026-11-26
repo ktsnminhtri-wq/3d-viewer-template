@@ -1,0 +1,9 @@
+# Local persistent review verification
+
+Open http://localhost:8000/?localReview=1. Explicit loopback-only development mode stores notes, replies and status in this browser's localStorage, keyed to the validated model output SHA-256. It is independent of Clerk and does not share between browser profiles or survive clearing site storage. A different artifact hash gets a separate review set. The ordinary localhost URL remains an unsaved demo. Cloud project review remains authenticated.
+
+Real Chromium on the stable Heavy Interior artifact: created note and arrow, reply, resolve and reopen; reloaded and verified exact anchor and reply; restarted the preview server and reloaded the same browser, again verifying the exact position and reply. Persistent-mode browser motion check: marker projection error 0.0177 px initial, 0.0187 px after orbit, 0.0132 px after zoom, 0.0174 px after resize, 0.0139 px after Reset. Measure switching passed; comprehensive Sketch and Section switching not tested in this run. No page errors or missing localhost assets were observed in the motion run. Evidence: reports/local-persistent-review.png, reports/local-persistent-panel.png, reports/local-persistent-arrow.png; scripts/local-review-persistence.test.mjs and scripts/local-review-persistent-motion.test.mjs.
+
+Authentication investigation: frontend publishable test key and Worker issuer have the same Clerk development host; localhost:8000 is included in the local authorized parties. A clean browser load displayed the signed-out prompt and recorded no failed requests, so the user's reported sign-in failure could not be reproduced or attributed without an actual failed authenticated attempt. Earlier localhost:8001 was not an authorized party. No Clerk authentication or production cloud settings were weakened.
+
+Two-user cloud persistence was not tested. No production deployment, cloud writes, Publisher changes, stage, commit, or push.

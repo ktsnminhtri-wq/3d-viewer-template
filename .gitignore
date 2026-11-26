@@ -1,4 +1,5 @@
 node_modules/
+experimental/camera-audit/
 .env
 .dev.vars
 R2 api key.txt
@@ -11,6 +12,7 @@ model-source-backup.glb
 model-optimized.glb
 .preview-validation.json
 .agents/
+.tools/
 model-analysis-summary.json
 model-*-analysis.csv
 model-duplicate-meshes.csv
@@ -22,6 +24,18 @@ dist/current/*
 !dist/current/metadata.json
 .deploy-*.glb
 experimental/large-model-viewer/artifact/
+experimental/ktx2-prototype/artifact/
 .chrome-*-test/
 .chrome-*-final*/
 .experimental-*-cdp.mjs
+# Local editor/agent settings and unrelated projects kept next to this repo.
+.claude/
+.vscode/
+tools/
+tri-evidence-hub/
+*.tar.gz
+# Cloud worker job workspaces (source and output GLBs, logs).
+cloud-worker/
+# Keep written reports; screenshots and raw measurement runs stay local.
+reports/*
+!reports/*.md
