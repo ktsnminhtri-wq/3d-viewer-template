@@ -1,0 +1,157 @@
+{
+  "domain": "app.tri-labs.com",
+  "commit": "6d806c672337860987049e19b5b792d9b9bc1060",
+  "recordedAt": "2026-11-26T14:01:29.000Z",
+  "files": [
+    {
+      "path": "_headers",
+      "size": 230,
+      "sha256": "fcfcfdd72a98298eae77bd5c1d8518251afae524560deee8850e44e96e1fc62b"
+    },
+    {
+      "path": "app.js",
+      "size": 22730,
+      "sha256": "2d27523f0fb7038887dd8de7f76ab21190eefe9306d17b3231f59f281931baa7"
+    },
+    {
+      "path": "assets/spruit-sunrise-1k-hdr.jpg",
+      "size": 121823,
+      "sha256": "b59da25db10c2451d026ea3a9b78734bf537eb0a55934fc33c70abf8812c6c06"
+    },
+    {
+      "path": "camera-framing.js",
+      "size": 1091,
+      "sha256": "710d8fb22c975e05df0d6fd388037a3983c5ee1842760d024716be5a4a34919f"
+    },
+    {
+      "path": "cloud-app.js",
+      "size": 31039,
+      "sha256": "33974b424d64d1c35b09426143a3dad60baf1c191d4e11c047fa8640b7a3a963"
+    },
+    {
+      "path": "cloud-auth.js",
+      "size": 5633,
+      "sha256": "78a4a40f7ebaf077ec04dc5280dd79ad74cc0baad1dcfac326961abde1d2a562"
+    },
+    {
+      "path": "cloud-config.js",
+      "size": 287,
+      "sha256": "59b701d4fa760f17be5788aeabdf00e501607032d91f38de615c69e1310c7343"
+    },
+    {
+      "path": "cloud.css",
+      "size": 22393,
+      "sha256": "aa416cd9a698fef8d8481d29fc2a2deb2758028072455406d485dc76b7082f4a"
+    },
+    {
+      "path": "cloud.html",
+      "size": 11008,
+      "sha256": "17096aefec82612ffd6c6046468957de1e72bc058a255febbc560024edeaaeeb"
+    },
+    {
+      "path": "index.html",
+      "size": 11008,
+      "sha256": "17096aefec82612ffd6c6046468957de1e72bc058a255febbc560024edeaaeeb"
+    },
+    {
+      "path": "instancing-camera.js",
+      "size": 4008,
+      "sha256": "b3c38e203328419be346a77b52ef2dd598295b7fbc74617efc3057802af9dbae"
+    },
+    {
+      "path": "legal.css",
+      "size": 1307,
+      "sha256": "1dbf22823d29ee054ca99768d78a94680b575f2ab872e337db3f42e5e35e3c37"
+    },
+    {
+      "path": "lighting-config.json",
+      "size": 120,
+      "sha256": "9ac2181fefebd63e654b3e915a340214f9a2459e276b52324d7b41efc273b05e"
+    },
+    {
+      "path": "measure-controller.js",
+      "size": 7438,
+      "sha256": "79250d9bb775288503b6deb17dcab28913c64743d7763ee6387bab2e12bcb6aa"
+    },
+    {
+      "path": "privacy.html",
+      "size": 5664,
+      "sha256": "8854ebe2049a7f1080352a36d59554ecc0076c52bcdec185ad962772b0d38e90"
+    },
+    {
+      "path": "section-controller.js",
+      "size": 6726,
+      "sha256": "4b5d920feb0a16313dc18a628d56ac75de44290776f5d4fd12f5717acc7b1e94"
+    },
+    {
+      "path": "sketch-controller.js",
+      "size": 84505,
+      "sha256": "08a099e1e8d7c0ad94d224f74fa6a057e27cb338af015abe0ebc26ea3224bb08"
+    },
+    {
+      "path": "sketch-spatial-model.js",
+      "size": 7722,
+      "sha256": "bb5f96d729398d0ac8b2015839d7c25dde0d92f889e7310808866c220c98d8bd"
+    },
+    {
+      "path": "sketch.css",
+      "size": 8950,
+      "sha256": "71450cbe3d20174e9a20c22d0043c2616a14997a0e505d61c9390cc8f0f4c669"
+    },
+    {
+      "path": "spatial-theme.js",
+      "size": 2036,
+      "sha256": "4e6974b651494bb5af085bc46b48b5ad588ecd41b69f1d62a2e186c0ed59e775"
+    },
+    {
+      "path": "spatial-ui.css",
+      "size": 11511,
+      "sha256": "d17d4661298bc2d378396b2b6c765de92c265eef807bf780135374f8da88e0fb"
+    },
+    {
+      "path": "styles.css",
+      "size": 13165,
+      "sha256": "33e9689688d91e56328bffa3351973729038da8abfff008560b18f0d22f8ba01"
+    },
+    {
+      "path": "terms.html",
+      "size": 4862,
+      "sha256": "df4576a69a30821ba39145d09cd1c1a1b5c5f280efb78302f17146e947a60bf7"
+    },
+    {
+      "path": "view-project.js",
+      "size": 1427,
+      "sha256": "e660e297b58643870e126ec0d29f8e22f161353ad9913431fd268877aafffc36"
+    },
+    {
+      "path": "view.html",
+      "size": 789,
+      "sha256": "f50113e0e10bdd84866c500a56712f2d8e0870137b382fb00643171e7a0b5159"
+    },
+    {
+      "path": "viewer-quality.js",
+      "size": 11911,
+      "sha256": "e0abab25f81c774132421aaac340c186c44143d4c6749c26f457ffc06820d931"
+    },
+    {
+      "path": "viewer-shell.js",
+      "size": 1915,
+      "sha256": "b07c838ab944eb779fbae428ab27cf8416d5ebf934570a7d89c4c0fdc1c454f3"
+    },
+    {
+      "path": "viewer.html",
+      "size": 6266,
+      "sha256": "a0a91abac9db125fb0379e35a8ad0935bd5ab08a26411fa6779b5347daa3a629"
+    },
+    {
+      "path": "zoom-interaction.js",
+      "size": 4655,
+      "sha256": "442b1e37c0c6452c24d069957b08342fc4c51ecf60edb78fd2c934ba27548ca6"
+    },
+    {
+      "path": "zoom-wheel.js",
+      "size": 3874,
+      "sha256": "520cc1a47607956ec09b2001a1f88856dd1ed51e1ae313d4ac299af7471fc3fc"
+    }
+  ]
+}

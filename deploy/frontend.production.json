@@ -1,0 +1,6 @@
+{
+  "domain": "app.tri-labs.com",
+  "apiBaseUrl": "https://architectural-model-cloud-mvp.kts-nguyentri.workers.dev",
+  "viewerPath": "./viewer.html",
+  "clerkPublishableKey": "pk_live_Y2xlcmsudHJpLWxhYnMuY29tJA"
+}
