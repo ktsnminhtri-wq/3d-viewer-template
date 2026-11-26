@@ -92,6 +92,24 @@ studio.innerHTML = `
   </dl>
 `;
 document.body.append(studio);
+// Keep preview-only tools out of the viewer until explicitly opened.
+studio.hidden = true;
+const studioToggle = document.createElement('button');
+studioToggle.type = 'button';
+studioToggle.className = 'lighting-studio-toggle';
+studioToggle.textContent = 'Lighting Studio';
+studioToggle.setAttribute('aria-controls', 'lightingStudio');
+studioToggle.setAttribute('aria-expanded', 'false');
+function setStudioOpen(open) {
+  studio.hidden = !open;
+  studioToggle.setAttribute('aria-expanded', String(open));
+}
+studioToggle.addEventListener('click', () => {
+  if (studio.hidden) document.querySelector('.review-panel:not([hidden]) [data-action="close"]')?.click();
+  setStudioOpen(studio.hidden);
+});
+document.addEventListener('review-panel-open', () => setStudioOpen(false));
+document.body.append(studioToggle);
 
 const controls = Object.fromEntries(
   [...studio.querySelectorAll("[data-lighting]")].map((element) => [element.dataset.lighting, element]),

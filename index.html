@@ -17,15 +17,19 @@
       src="https://unpkg.com/@google/model-viewer@4.0.0/dist/model-viewer.min.js"
     ></script>
     <script type="module" src="./app.js"></script>
+    <script type="module" src="./measure-controller.js"></script>
+    <script type="module" src="./section-controller.js"></script>
+    <script src="./cloud-config.js"></script>
+    <script src="./cloud-auth.js"></script>
+    <script type="module" src="./review-controller.js"></script>
+    <link rel="stylesheet" href="./review.css" />
     <script src="./instancing-camera.js" defer></script>
     <script type="module" src="./sketch-controller.js?v=sprint07"></script>
-  <script type="module" src="./measure-controller.js"></script>
-    <script type="module" src="./section-controller.js"></script>
-  <link rel="stylesheet" href="./spatial-ui.css">
+    <link rel="stylesheet" href="./spatial-ui.css">
   </head>
   <body>
     <main class="viewer-shell" id="viewerShell">
-      <nav class="viewer-topbar" aria-label="Workspace"><a class="viewer-home" href="./cloud.html">← <span>Tri Labs</span></a><div data-theme-switch></div></nav>
+      <nav class="viewer-topbar" aria-label="Workspace"><a class="viewer-home" href="./cloud.html">← <span>Tri Labs</span></a></nav>
       <model-viewer
         id="modelViewer"
         data-default-model="./model.glb"
