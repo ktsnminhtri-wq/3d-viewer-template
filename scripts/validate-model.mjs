@@ -95,6 +95,12 @@ export function evaluatePublishability(analysis, {
       `GLB references ${analysis.externalResourceURIs.length} external resource(s); they will be embedded in output.`,
     ));
   }
+  if ((analysis.invalidTexturePayloadCount ?? 0) > 0) {
+    errors.push(issue(
+      "TEXTURE_DECODE_FAILED",
+      `${analysis.invalidTexturePayloadCount} used JPEG/PNG/WebP texture payload(s) cannot be decoded.`,
+    ));
+  }
   const texturesOverProfileLimit = analysis.textureDetails.filter(
     (texture) => Math.max(texture.width ?? 0, texture.height ?? 0) > profile.maxTextureSize,
   ).length;
@@ -120,6 +126,11 @@ function boundsClose(before, after) {
     const other = index < 3 ? after.min[index] : after.max[index - 3];
     return Math.abs(value - other) <= tolerance;
   });
+}
+
+function stableCountsEqual(before = {}, after = {}) {
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  return [...keys].every((key) => (before[key] ?? 0) === (after[key] ?? 0));
 }
 
 function transparencyChecks(before, after) {
@@ -188,12 +199,37 @@ export async function validateCandidate({
   for (const semantic of ["POSITION", "NORMAL", "TEXCOORD_0"]) {
     const beforeCount = before.sceneAttributeCounts?.[semantic] ?? 0;
     const afterCount = after.sceneAttributeCounts?.[semantic] ?? 0;
-    if (beforeCount !== afterCount) {
+    const beforeReferenced = before.sceneReferencedAttributeCounts?.[semantic] ?? beforeCount;
+    const afterReferenced = after.sceneReferencedAttributeCounts?.[semantic] ?? afterCount;
+    if (beforeReferenced !== afterReferenced) {
       failures.push(issue(
-        `${semantic}_COUNT_CHANGED`,
-        `Scene ${semantic} element count changed from ${beforeCount} to ${afterCount}.`,
+        `${semantic}_REFERENCED_COUNT_CHANGED`,
+        `Scene-referenced ${semantic} element count changed from ${beforeReferenced} to ${afterReferenced}.`,
+      ));
+    } else if (beforeCount !== afterCount) {
+      warnings.push(issue(
+        `${semantic}_STORAGE_COUNT_CHANGED`,
+        `Stored scene ${semantic} count changed from ${beforeCount} to ${afterCount}; referenced elements remain ${beforeReferenced}.`,
       ));
     }
+  }
+  if (!stableCountsEqual(
+    before.scenePrimitiveModeTriangleCounts,
+    after.scenePrimitiveModeTriangleCounts,
+  )) {
+    failures.push(issue(
+      "PRIMITIVE_MODES_CHANGED",
+      "Rendered triangle distribution across primitive modes changed.",
+    ));
+  }
+  if (!stableCountsEqual(
+    before.sceneMaterialCoreTriangleCounts,
+    after.sceneMaterialCoreTriangleCounts,
+  )) {
+    failures.push(issue(
+      "MATERIAL_ASSIGNMENT_CHANGED",
+      "Rendered triangle distribution across core material properties changed.",
+    ));
   }
   if (!boundsClose(before.bounds, after.bounds)) {
     failures.push(issue("BOUNDS_CHANGED", "World-space bounds changed beyond the validation tolerance."));

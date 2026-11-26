@@ -93,7 +93,18 @@ export function printMetadataSummary(metadata) {
   console.info(`Merge groups:    ${(metadata.consolidationGroupCount ?? 0).toLocaleString("en-US")}`);
   console.info(`Build time:      ${((metadata.preprocessingTimingsMs?.totalBeforeMetadata ?? 0) / 1000).toFixed(2)} s`);
   console.info(`Textures:        ${(metadata.counts.textures ?? 0).toLocaleString("en-US")}`);
-  console.info(`Texture GPU est.: ${formatMiB(metadata.textures?.estimatedGPUBytesRGBA8WithMipmaps ?? 0)}`);
+  const extendedTextureSummary = metadata.complexityClass === "TEXTURE_HEAVY"
+    || metadata.textureMemory?.mobileSuitability !== "SAFE";
+  if (extendedTextureSummary && metadata.textureMemory) {
+    console.info(`Texture encoded: ${formatMiB(metadata.textureMemory.encodedBytes)}`);
+    console.info(`Texture decoded: ${formatMiB(metadata.textureMemory.estimatedDecodedBytes)}`);
+    console.info(`Texture + mips:  ${formatMiB(metadata.textureMemory.estimatedWithMipmaps)}`);
+    console.info(`Mobile risk:     ${metadata.textureMemory.riskClass} / ${metadata.textureMemory.mobileSuitability}`);
+    console.info(`Viewer profile:  ${metadata.textureMemory.recommendedViewerProfile}`);
+    console.info(`Texture stage:   ${((metadata.preprocessingTimingsMs?.["optimize.textures"] ?? 0) / 1000).toFixed(2)} s`);
+  } else {
+    console.info(`Texture GPU est.: ${formatMiB(metadata.textures?.estimatedGPUBytesRGBA8WithMipmaps ?? 0)}`);
+  }
   if (metadata.runtimeOptimization) {
     console.info("Runtime optimization:");
     console.info(`  Nodes removed:   ${(runtime.removedNodes ?? 0).toLocaleString("en-US")}`);

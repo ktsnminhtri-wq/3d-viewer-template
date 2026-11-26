@@ -16,6 +16,8 @@ import { fileURLToPath } from "node:url";
 import { analyzeGLB, sha256File } from "./glb-utils.mjs";
 import { optimizeModel } from "./optimize-model.mjs";
 import { VIEWER_SAFE_PROFILE } from "./publisher-profile.mjs";
+import { assertPublishedArtifactMetadata } from "./published-artifact-validation.mjs";
+import { evaluateTextureMemory, textureMemoryWarning } from "./texture-memory.mjs";
 import {
   evaluatePublishability,
   runKhronosValidation,
@@ -83,8 +85,10 @@ function metadataFrom({
   optimization,
   preprocessingTimings,
 }) {
+  const textureMemory = evaluateTextureMemory(after);
+  const memoryWarning = textureMemoryWarning(textureMemory);
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     complexityClass: optimization.complexity.complexityClass,
     complexityMetrics: optimization.complexity.metrics,
     optimizationPath: optimization.optimizationPath,
@@ -141,6 +145,7 @@ function metadataFrom({
       duplicateCount: after.duplicateImageCount,
       estimatedGPUBytesRGBA8WithMipmaps: after.estimatedTextureGPUBytes,
     },
+    textureMemory,
     materials: {
       alphaModeCounts: after.alphaModeCounts,
       blendedCount: after.alphaModeCounts.BLEND ?? 0,
@@ -155,9 +160,12 @@ function metadataFrom({
       maxTextureSize: profile.maxTextureSize,
       colorTextureQuality: profile.colorTextureQuality,
       webpEffort: profile.webpEffort,
+      textureConcurrency: profile.textureConcurrency,
+      minimumTextureSavingsRatio: profile.minimumTextureSavingsRatio,
       preserveRenderedTriangles: profile.preserveRenderedTriangles,
       runtimeInstancing: profile.runtimeInstancing,
       minimumInstanceCount: profile.minimumInstanceCount,
+      staticTriangleMerge: Boolean(profile.staticTriangleMerge),
     },
     runtimeOptimization: {
       removedNodes: Math.max(0, before.nodes - after.nodes),
@@ -177,10 +185,11 @@ function metadataFrom({
       potentialDrawCallSavingsFromInstancing: after.estimatedInstancingSavings,
       repeatedGeometryTopGroups: after.largestRepeatedGeometryGroups,
       consolidation: optimization.consolidation,
+      staticTriangleMerge: optimization.staticTriangleMerge ?? null,
     },
     validation: {
       passed: true,
-      warnings: stableWarnings(warnings),
+      warnings: stableWarnings(memoryWarning ? [...warnings, memoryWarning] : warnings),
     },
   };
 }
@@ -303,6 +312,7 @@ export async function publishModel(sourceArgument, {
       optimization,
       preprocessingTimings,
     }));
+    assertPublishedArtifactMetadata(metadata);
     metadata.preprocessingTimingsMs = { ...preprocessingTimings };
 
     const distDirectory = path.dirname(outputDirectory);

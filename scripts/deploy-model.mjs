@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { GITHUB_FILE_LIMIT } from "./glb-utils.mjs";
+import { assertPublishedArtifactMetadata } from "./published-artifact-validation.mjs";
 import { bakeLightingIntoViewer, readLightingConfig } from "./lighting-config.mjs";
 import {
   closeServer,
@@ -40,6 +41,7 @@ const DEPLOY_PATHS = [
   "styles.css",
   "app.js",
   "instancing-camera.js",
+  "camera-framing.js",
   "viewer-quality.js",
   "sketch.css",
   "sketch-controller.js",
@@ -66,21 +68,25 @@ const DEPLOY_PATHS = [
   "scripts/lighting-config.mjs",
   "scripts/optimize-model.mjs",
   "scripts/one-click-workflow.mjs",
+  "scripts/published-artifact-validation.mjs",
   "scripts/preview-server.mjs",
   "scripts/primitive-consolidation.mjs",
   "scripts/publish-model.mjs",
   "scripts/publisher-complexity.mjs",
   "scripts/publisher-core.mjs",
   "scripts/publisher-profile.mjs",
+  "scripts/texture-memory.mjs",
   "scripts/validate-model.mjs",
   "scripts/test-model.mjs",
   "scripts/cloud-worker.mjs",
   "scripts/build-cloud-frontend.mjs",
   "scripts/deploy-cloud-frontend.mjs",
+  "scripts/generate-thumbnail.mjs",
   "cloudflare/worker.mjs",
   "cloudflare/r2-cors.json",
   "cloudflare/migrations/0001_jobs.sql",
   "cloudflare/migrations/0002_project_dashboard.sql",
+  "cloudflare/migrations/0003_job_thumbnails.sql",
 ];
 
 function run(command, args, { capture = false, allowFailure = false } = {}) {
@@ -183,8 +189,8 @@ async function validateLocalProduction(metadata) {
       throw new Error("Published model byte length is incorrect.");
     }
     const servedMetadata = await metadataResponse.json();
-    if (servedMetadata.validation?.passed !== true
-      || servedMetadata.output?.sha256 !== metadata.output.sha256) {
+    assertPublishedArtifactMetadata(servedMetadata);
+    if (servedMetadata.output.sha256 !== metadata.output.sha256) {
       throw new Error("Published metadata served by the website is invalid.");
     }
     if (!(await appResponse.text()).includes('search.get("v")')) {

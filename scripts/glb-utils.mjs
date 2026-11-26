@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { NodeIO } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { getBounds, uninstance } from "@gltf-transform/functions";
+import { read as readKTX } from "ktx-parse";
 import sharp from "sharp";
 
 export const MIB = 1024 * 1024;
@@ -103,6 +104,20 @@ function primitiveTriangles(primitive, accessors) {
   if (mode === 4) return Math.floor(count / 3);
   if (mode === 5 || mode === 6) return Math.max(0, count - 2);
   return 0;
+}
+
+function primitiveReferencedAttributeCount(primitive, semantic, accessors, decodedAccessors) {
+  const attributeIndex = primitive.attributes?.[semantic];
+  if (attributeIndex === undefined) return 0;
+  const attributeCount = accessors[attributeIndex]?.count ?? 0;
+  if (primitive.indices === undefined) return attributeCount;
+  const indexArray = decodedAccessors[primitive.indices]?.getArray?.();
+  if (!indexArray) return attributeCount;
+  const referenced = new Set();
+  for (const index of indexArray) {
+    if (Number.isInteger(index) && index >= 0 && index < attributeCount) referenced.add(index);
+  }
+  return referenced.size;
 }
 
 function collectAccessorReferences(primitive, target) {
@@ -380,12 +395,15 @@ export async function analyzeGLB(filePath) {
   const meshTriangleCounts = new Map();
   let primitiveCount = 0;
   let storedTriangles = 0;
+  const primitiveModeCounts = {};
   for (let meshIndex = 0; meshIndex < meshes.length; meshIndex += 1) {
     const mesh = meshes[meshIndex];
     const accessorSet = new Set();
     let triangles = 0;
     for (const primitive of mesh.primitives ?? []) {
       primitiveCount += 1;
+      const mode = String(primitive.mode ?? 4);
+      primitiveModeCounts[mode] = (primitiveModeCounts[mode] ?? 0) + 1;
       triangles += primitiveTriangles(primitive, accessors);
       collectAccessorReferences(primitive, accessorSet);
     }
@@ -415,6 +433,10 @@ export async function analyzeGLB(filePath) {
   let sceneDrawCalls = 0;
   let sceneDrawCallsWithoutInstancing = 0;
   const sceneAttributeCounts = {};
+  const sceneReferencedAttributeCounts = {};
+  const scenePrimitiveModeCounts = {};
+  const scenePrimitiveModeTriangleCounts = {};
+  const sceneMaterialCoreTriangleCounts = {};
   for (const nodeIndex of reachableNodes) {
     const node = nodes[nodeIndex];
     const meshIndex = node?.mesh;
@@ -422,6 +444,15 @@ export async function analyzeGLB(filePath) {
     const instanceCount = nodeInstanceCount(node, accessors);
     sceneTriangles += (meshTriangleCounts.get(meshIndex) ?? 0) * instanceCount;
     for (const primitive of meshes[meshIndex]?.primitives ?? []) {
+      const mode = String(primitive.mode ?? 4);
+      scenePrimitiveModeCounts[mode] = (scenePrimitiveModeCounts[mode] ?? 0) + instanceCount;
+      const triangleCount = primitiveTriangles(primitive, accessors) * instanceCount;
+      scenePrimitiveModeTriangleCounts[mode] =
+        (scenePrimitiveModeTriangleCounts[mode] ?? 0) + triangleCount;
+      const materialCore = JSON.stringify(materialCoreValue(materials[primitive.material] ?? {}));
+      const materialCoreKey = createHash("sha256").update(materialCore).digest("hex");
+      sceneMaterialCoreTriangleCounts[materialCoreKey] =
+        (sceneMaterialCoreTriangleCounts[materialCoreKey] ?? 0) + triangleCount;
       const positionIndex = primitive.attributes?.POSITION;
       if (positionIndex !== undefined && (accessors[positionIndex]?.count ?? 0) > 0) {
         sceneDrawCalls += 1;
@@ -430,6 +461,14 @@ export async function analyzeGLB(filePath) {
       for (const [semantic, accessorIndex] of Object.entries(primitive.attributes ?? {})) {
         sceneAttributeCounts[semantic] = (sceneAttributeCounts[semantic] ?? 0)
           + (accessors[accessorIndex]?.count ?? 0) * instanceCount;
+        sceneReferencedAttributeCounts[semantic] =
+          (sceneReferencedAttributeCounts[semantic] ?? 0)
+          + primitiveReferencedAttributeCount(
+            primitive,
+            semantic,
+            accessors,
+            decodedAccessors,
+          ) * instanceCount;
       }
     }
   }
@@ -518,15 +557,28 @@ export async function analyzeGLB(filePath) {
 
     let width = null;
     let height = null;
+    let hasAlphaChannel = false;
     let hasTransparency = false;
     if (imageBytes?.length) {
       try {
-        const metadata = await sharp(imageBytes).metadata();
-        width = metadata.width ?? null;
-        height = metadata.height ?? null;
-        if (metadata.hasAlpha) {
-          const stats = await sharp(imageBytes).stats();
-          hasTransparency = Boolean(stats.channels[3] && stats.channels[3].min < 255);
+        if (image.mimeType === "image/ktx2") {
+          const container = readKTX(imageBytes);
+          width = container.pixelWidth ?? null;
+          height = container.pixelHeight ?? null;
+          const samples = container.dataFormatDescriptor?.[0]?.samples ?? [];
+          hasAlphaChannel = samples.length > 1 || samples.some((sample) => sample.channelType === 3);
+          // Basis alpha is block-compressed. Conservatively assume that an
+          // encoded alpha channel contains transparency.
+          hasTransparency = hasAlphaChannel;
+        } else {
+          const metadata = await sharp(imageBytes).metadata();
+          width = metadata.width ?? null;
+          height = metadata.height ?? null;
+          hasAlphaChannel = Boolean(metadata.hasAlpha);
+          if (metadata.hasAlpha) {
+            const stats = await sharp(imageBytes).stats();
+            hasTransparency = Boolean(stats.channels[3] && stats.channels[3].min < 255);
+          }
         }
       } catch {
         // Unsupported image formats remain valid glTF resources.
@@ -540,6 +592,7 @@ export async function analyzeGLB(filePath) {
       bytes: imageBytes?.length ?? 0,
       width,
       height,
+      hasAlphaChannel,
       hasTransparency,
       oversized: false,
       hash: imageBytes?.length ? createHash("sha256").update(imageBytes).digest("hex") : null,
@@ -555,13 +608,24 @@ export async function analyzeGLB(filePath) {
     row.mimeType ||= decodedTextures[textureIndex].getMimeType() || null;
     if (!imageBytes || (row.width && row.height)) continue;
     try {
-      const metadata = await sharp(imageBytes).metadata();
       row.bytes = imageBytes.byteLength;
-      row.width = metadata.width ?? null;
-      row.height = metadata.height ?? null;
-      if (metadata.hasAlpha) {
-        const stats = await sharp(imageBytes).stats();
-        row.hasTransparency = Boolean(stats.channels[3] && stats.channels[3].min < 255);
+      if (row.mimeType === "image/ktx2") {
+        const container = readKTX(imageBytes);
+        row.width = container.pixelWidth ?? null;
+        row.height = container.pixelHeight ?? null;
+        const samples = container.dataFormatDescriptor?.[0]?.samples ?? [];
+        row.hasAlphaChannel = samples.length > 1
+          || samples.some((sample) => sample.channelType === 3);
+        row.hasTransparency = row.hasAlphaChannel;
+      } else {
+        const metadata = await sharp(imageBytes).metadata();
+        row.width = metadata.width ?? null;
+        row.height = metadata.height ?? null;
+        row.hasAlphaChannel = Boolean(metadata.hasAlpha);
+        if (metadata.hasAlpha) {
+          const stats = await sharp(imageBytes).stats();
+          row.hasTransparency = Boolean(stats.channels[3] && stats.channels[3].min < 255);
+        }
       }
       row.hash = createHash("sha256").update(imageBytes).digest("hex");
     } catch {
@@ -578,6 +642,26 @@ export async function analyzeGLB(filePath) {
     [...usedMaterials].map((materialIndex) => textureUsageSignature(materials[materialIndex])),
   )].sort();
   const textureBytes = imageRows.reduce((sum, image) => sum + image.bytes, 0);
+  const invalidTexturePayloads = imageRows
+    .filter((image) => usedImages.has(image.imageIndex))
+    .filter((image) => ["image/jpeg", "image/png", "image/webp", "image/ktx2"].includes(image.mimeType))
+    .filter((image) => image.bytes > 0 && (!image.width || !image.height))
+    .map((image) => ({
+      imageIndex: image.imageIndex,
+      name: image.name,
+      mimeType: image.mimeType,
+      bytes: image.bytes,
+    }));
+  const estimatedTextureDecodedBytes = imageRows.reduce((sum, image) => {
+    if (!image.width || !image.height) return sum;
+    return sum + image.width * image.height * (image.hasAlphaChannel ? 4 : 3);
+  }, 0);
+  const estimatedTextureMemoryWithMipmapsBytes = imageRows.reduce((sum, image) => {
+    if (!image.width || !image.height) return sum;
+    return sum + Math.ceil(
+      image.width * image.height * (image.hasAlphaChannel ? 4 : 3) * 4 / 3,
+    );
+  }, 0);
   const estimatedTextureGPUBytes = imageRows.reduce((sum, image) => {
     if (!image.width || !image.height) return sum;
     // Browser-decoded color textures generally occupy RGBA8, plus ~1/3 for mip levels.
@@ -648,7 +732,11 @@ export async function analyzeGLB(filePath) {
     textures: textures.length,
     images: images.length,
     textureBytes,
+    invalidTexturePayloadCount: invalidTexturePayloads.length,
+    invalidTexturePayloads,
     estimatedTextureGPUBytes,
+    estimatedTextureDecodedBytes,
+    estimatedTextureMemoryWithMipmapsBytes,
     textureFormats: [...new Set(imageRows.map((image) => image.mimeType).filter(Boolean))].sort(),
     maxTextureWidth: Math.max(0, ...imageRows.map((image) => image.width ?? 0)),
     maxTextureHeight: Math.max(0, ...imageRows.map((image) => image.height ?? 0)),
@@ -658,6 +746,24 @@ export async function analyzeGLB(filePath) {
     sceneTriangles,
     sceneAttributeCounts: Object.fromEntries(
       Object.entries(sceneAttributeCounts).sort(([left], [right]) => left.localeCompare(right)),
+    ),
+    sceneReferencedAttributeCounts: Object.fromEntries(
+      Object.entries(sceneReferencedAttributeCounts)
+        .sort(([left], [right]) => left.localeCompare(right)),
+    ),
+    primitiveModeCounts: Object.fromEntries(
+      Object.entries(primitiveModeCounts).sort(([left], [right]) => left.localeCompare(right)),
+    ),
+    scenePrimitiveModeCounts: Object.fromEntries(
+      Object.entries(scenePrimitiveModeCounts).sort(([left], [right]) => left.localeCompare(right)),
+    ),
+    scenePrimitiveModeTriangleCounts: Object.fromEntries(
+      Object.entries(scenePrimitiveModeTriangleCounts)
+        .sort(([left], [right]) => left.localeCompare(right)),
+    ),
+    sceneMaterialCoreTriangleCounts: Object.fromEntries(
+      Object.entries(sceneMaterialCoreTriangleCounts)
+        .sort(([left], [right]) => left.localeCompare(right)),
     ),
     averageTrianglesPerPrimitive: primitiveCount ? storedTriangles / primitiveCount : 0,
     invalidNumericValues,

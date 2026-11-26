@@ -14,6 +14,7 @@ import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256File } from "./glb-utils.mjs";
+import { assertPublishedArtifactMetadata } from "./published-artifact-validation.mjs";
 import {
   bakeLightingIntoViewer,
   readLightingConfig,
@@ -26,9 +27,23 @@ const PROJECT_ROOT = path.resolve(MODULE_DIRECTORY, "..");
 const RECEIPT_NAME = ".preview-validation.json";
 const VISUAL_FILES = [
   "index.html",
+  "measure-controller.js",
+  "section-controller.js",
+  "review-controller.js",
+  "review.css",
   "styles.css",
+  "spatial-ui.css",
+  "spatial-theme.js",
   "app.js",
   "instancing-camera.js",
+  "camera-debug.js",
+  "zoom-debug.js",
+  "zoom-prototype.js",
+  "zoom-interaction.js",
+  "zoom-performance.js",
+  "camera-framing.js",
+  "viewer-shell.js",
+  "zoom-wheel.js",
   "viewer-quality.js",
   "sketch.css",
   "sketch-controller.js",
@@ -40,6 +55,7 @@ const VISUAL_FILES = [
   "cloud.css",
   "cloud-config.js",
   "cloud-app.js",
+  "cloud-auth.js",
   "view.html",
   "view-project.js",
   "dist/current/model.glb",
@@ -47,9 +63,23 @@ const VISUAL_FILES = [
 ];
 const PUBLIC_ROOT_FILES = new Set([
   "index.html",
+  "measure-controller.js",
+  "section-controller.js",
+  "review-controller.js",
+  "review.css",
   "styles.css",
+  "spatial-ui.css",
+  "spatial-theme.js",
   "app.js",
   "instancing-camera.js",
+  "camera-debug.js",
+  "zoom-debug.js",
+  "zoom-prototype.js",
+  "zoom-interaction.js",
+  "zoom-performance.js",
+  "camera-framing.js",
+  "viewer-shell.js",
+  "zoom-wheel.js",
   "viewer-quality.js",
   "sketch.css",
   "sketch-controller.js",
@@ -61,6 +91,7 @@ const PUBLIC_ROOT_FILES = new Set([
   "cloud.css",
   "cloud-config.js",
   "cloud-app.js",
+  "cloud-auth.js",
   "view.html",
   "view-project.js",
   "model.glb",
@@ -120,9 +151,7 @@ export async function validatePublishedArtifact({
   } catch (error) {
     throw new Error(`Published metadata is missing or invalid: ${error.message}`);
   }
-  if (![1, 2].includes(metadata.schemaVersion) || metadata.validation?.passed !== true) {
-    throw new Error("Published metadata does not contain a successful supported validation result.");
-  }
+  assertPublishedArtifactMetadata(metadata);
   const modelHash = await sha256File(modelPath);
   const modelStats = await stat(modelPath);
   if (metadata.output?.sha256 !== modelHash || metadata.output?.sizeBytes !== modelStats.size) {
@@ -255,7 +284,9 @@ export function createStaticServer({
         request.on("close", () => liveReloadClients.delete(response));
         return;
       }
-      const filePath = safePublicPath(root, pathname);
+      const previewAlias = preview && pathname === '/model.glb' ? '/dist/current/model.glb'
+        : preview && pathname === '/metadata.json' ? '/dist/current/metadata.json' : pathname;
+      const filePath = safePublicPath(root, previewAlias);
       if (!filePath) {
         response.writeHead(404).end();
         return;

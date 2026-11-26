@@ -14,6 +14,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 import { sha256File } from "./glb-utils.mjs";
+import { assertPublishedArtifactMetadata } from "./published-artifact-validation.mjs";
+import { generateThumbnail } from "./generate-thumbnail.mjs";
 import { publishModel } from "./publisher-core.mjs";
 
 const MODULE_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
@@ -173,7 +175,7 @@ async function processJob(api, job, workspaceRoot) {
     logger.info(`DOWNLOAD_OK bytes=${sourceStats.size} sourceSha=${sourceSha}`);
     heartbeat = setInterval(() => void pulse(), HEARTBEAT_INTERVAL_MS);
 
-    logger.info("PROCESSING with deterministic publisher-core");
+    logger.info("PROCESSING MODEL with deterministic publisher-core");
     const result = await withPublisherLog(logger, () => publishModel(sourcePath, {
       projectRoot: PROJECT_ROOT,
       outputDirectory,
@@ -185,20 +187,43 @@ async function processJob(api, job, workspaceRoot) {
     const metadataPath = path.join(outputDirectory, "metadata.json");
     await Promise.all([access(modelPath), access(metadataPath)]);
     const metadata = JSON.parse(await readFile(metadataPath, "utf8"));
-    if (metadata.validation?.passed !== true) throw new Error("Publisher metadata does not contain validation.passed=true.");
+    assertPublishedArtifactMetadata(metadata);
+    if (metadata.complexityClass === "TEXTURE_HEAVY"
+      || ["HIGH", "EXTREME"].includes(metadata.textureMemory?.riskClass)) {
+      logger.warn(
+        `TEXTURE_HEAVY WARNING risk=${metadata.textureMemory.riskClass}: `
+        + `${metadata.textureMemory.estimatedWithMipmaps} estimated bytes with mipmaps; `
+        + `suitability=${metadata.textureMemory.mobileSuitability}`,
+      );
+    }
     const outputSha = await sha256File(modelPath);
     if (metadata.source?.sha256 !== sourceSha || metadata.output?.sha256 !== outputSha) {
       throw new Error("Publisher output SHA does not match metadata.");
     }
     logger.info(`VALIDATED outputSha=${outputSha} bytes=${metadata.output.sizeBytes}`);
 
-    logger.info("UPLOADING validated artifacts");
+    logger.info("UPLOADING MODEL and validated metadata");
     const urls = await api.uploadURLs(jobId);
     await uploadFile(urls.modelUploadUrl, modelPath, "model/gltf-binary");
     await uploadFile(urls.metadataUploadUrl, metadataPath, "application/json");
     logger.info(`UPLOAD_OK modelKey=${urls.optimizedKey} metadataKey=${urls.metadataKey}`);
 
-    const state = await api.ready(jobId, { sourceSha, outputSha });
+    let thumbnailUploaded = false;
+    const thumbnailPath = path.join(outputDirectory, "thumbnail.webp");
+    try {
+      logger.info("GENERATING THUMBNAIL");
+      const thumbnail = await generateThumbnail({ modelPath, outputPath: thumbnailPath });
+      logger.info("THUMBNAIL_RENDER_OK", thumbnail);
+      if (!urls.thumbnailUploadUrl || !urls.thumbnailKey) throw new Error("Cloud API did not provide a thumbnail upload target.");
+      logger.info("UPLOADING THUMBNAIL");
+      await uploadFile(urls.thumbnailUploadUrl, thumbnailPath, "image/webp");
+      thumbnailUploaded = true;
+      logger.info(`THUMBNAIL_UPLOAD_OK key=${urls.thumbnailKey} bytes=${thumbnail.sizeBytes}`);
+    } catch (thumbnailError) {
+      logger.warn(`THUMBNAIL WARNING: ${thumbnailError.message}`);
+    }
+
+    const state = await api.ready(jobId, { sourceSha, outputSha, thumbnailUploaded });
     logger.info(`READY jobId=${jobId} projectId=${job.projectId} status=${state.status}`);
     return state;
   } catch (error) {

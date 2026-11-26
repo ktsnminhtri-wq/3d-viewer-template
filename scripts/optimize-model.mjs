@@ -1,3 +1,7 @@
+import {instanceTriangles as instance} from "./triangle-instancing.mjs";
+import {mergeStaticLines,hasIdentitySensitiveLines} from "./merge-static-lines.mjs";
+import { mergeStaticTriangles } from "./merge-static-triangles.mjs";
+import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +20,6 @@ import {
   dedup,
   flatten,
   getTextureColorSpace,
-  instance,
   join,
   prune,
 } from "@gltf-transform/functions";
@@ -176,6 +179,211 @@ function normalizeNodeRotations(document) {
   }
 }
 
+async function processTextures(document, profile) {
+  const textures = document.getRoot().listTextures();
+  const concurrency = Math.max(1, Math.floor(profile.textureConcurrency ?? 1));
+  const rows = new Array(textures.length);
+  const resultCache = new Map();
+  let cursor = 0;
+
+  async function processOne(texture, textureIndex) {
+    const image = texture.getImage();
+    const mimeType = texture.getMimeType();
+    const sourceURI = texture.getURI();
+    const textureName = texture.getName() || null;
+    if (!image || !["image/jpeg", "image/png", "image/webp"].includes(mimeType)) {
+      rows[textureIndex] = {
+        textureIndex,
+        name: textureName,
+        status: "unsupported",
+        sourceFormat: mimeType,
+        inputBytes: image?.byteLength ?? 0,
+      };
+      return;
+    }
+
+    const metadataStarted = performance.now();
+    const metadata = await sharp(image).metadata();
+    const metadataMs = Math.round(performance.now() - metadataStarted);
+    const oversized = Math.max(metadata.width ?? 0, metadata.height ?? 0) > profile.maxTextureSize;
+    if (profile.textureStrategy === "source") {
+      if (!oversized) {
+        rows[textureIndex] = {
+          textureIndex,
+          name: textureName,
+          status: "source-passthrough",
+          sourceFormat: mimeType,
+          inputBytes: image.byteLength,
+          outputBytes: image.byteLength,
+          width: metadata.width ?? 0,
+          height: metadata.height ?? 0,
+          hasAlpha: Boolean(metadata.hasAlpha),
+          resizeRequired: false,
+          metadataMs,
+          totalMs: metadataMs,
+        };
+        return;
+      }
+      const scale = profile.maxTextureSize / Math.max(metadata.width, metadata.height);
+      const targetWidth = Math.max(1, Math.round(metadata.width * scale));
+      const targetHeight = Math.max(1, Math.round(metadata.height * scale));
+      const transformStarted = performance.now();
+      const resizedImage = await sharp(image)
+        .resize(targetWidth, targetHeight, { fit: "fill", kernel: "lanczos3" })
+        .png({ compressionLevel: 6, adaptiveFiltering: true })
+        .toBuffer();
+      const ownedImage = Uint8Array.from(resizedImage);
+      texture.setImage(ownedImage).setMimeType("image/png");
+      if (sourceURI) texture.setURI(sourceURI.replace(/\.(?:jpe?g|png|webp)$/i, ".png"));
+      const transformMs = Math.round(performance.now() - transformStarted);
+      rows[textureIndex] = {
+        textureIndex,
+        name: textureName,
+        status: "source-resized",
+        sourceFormat: mimeType,
+        inputBytes: image.byteLength,
+        outputBytes: ownedImage.byteLength,
+        width: metadata.width ?? 0,
+        height: metadata.height ?? 0,
+        targetWidth,
+        targetHeight,
+        hasAlpha: Boolean(metadata.hasAlpha),
+        resizeRequired: true,
+        metadataMs,
+        transformMs,
+        totalMs: metadataMs + transformMs,
+      };
+      return;
+    }
+    const needsWebP = mimeType !== "image/webp";
+    if (!oversized && !needsWebP) {
+      rows[textureIndex] = {
+        textureIndex,
+        name: textureName,
+        status: "passthrough",
+        sourceFormat: mimeType,
+        inputBytes: image.byteLength,
+        outputBytes: image.byteLength,
+        width: metadata.width ?? 0,
+        height: metadata.height ?? 0,
+        hasAlpha: Boolean(metadata.hasAlpha),
+        resizeRequired: false,
+        metadataMs,
+      };
+      return;
+    }
+
+    const colorTexture = getTextureColorSpace(texture) === "srgb";
+    const cacheKey = createHash("sha256")
+      .update(image)
+      .update(JSON.stringify({
+        mimeType,
+        oversized,
+        colorTexture,
+        maxTextureSize: profile.maxTextureSize,
+        quality: profile.colorTextureQuality,
+        effort: profile.webpEffort,
+        minimumSavingsRatio: profile.minimumTextureSavingsRatio,
+      }))
+      .digest("hex");
+    const existing = resultCache.get(cacheKey);
+    if (existing) {
+      const cached = await existing;
+      texture.setImage(cached.image).setMimeType(cached.mimeType);
+      if (sourceURI) {
+        texture.setURI(cached.mimeType === mimeType
+          ? sourceURI
+          : sourceURI.replace(/\.(?:jpe?g|png|webp)$/i, ".webp"));
+      }
+      rows[textureIndex] = {
+        ...cached.row,
+        textureIndex,
+        name: textureName,
+        status: "cache-hit",
+        metadataMs,
+      };
+      return;
+    }
+
+    const operation = (async () => {
+      const transformStarted = performance.now();
+      await compressTexture(texture, {
+        encoder: sharp,
+        targetFormat: "webp",
+        effort: profile.webpEffort,
+        ...(oversized ? { resize: [profile.maxTextureSize, profile.maxTextureSize] } : {}),
+        ...(colorTexture ? { quality: profile.colorTextureQuality } : { lossless: true }),
+      });
+      const transformMs = Math.round(performance.now() - transformStarted);
+      const encodedImage = texture.getImage();
+      const minimumSavingsRatio = Math.max(0, Math.min(1, profile.minimumTextureSavingsRatio ?? 0));
+      const retainSource = !oversized
+        && encodedImage
+        && encodedImage.byteLength >= image.byteLength * (1 - minimumSavingsRatio);
+      if (retainSource) {
+        texture.setImage(image).setMimeType(mimeType).setURI(sourceURI);
+      }
+      const copyStarted = performance.now();
+      const finalImage = texture.getImage();
+      const ownedImage = finalImage ? Uint8Array.from(finalImage) : null;
+      if (ownedImage) texture.setImage(ownedImage);
+      const copyMs = Math.round(performance.now() - copyStarted);
+      const result = {
+        image: ownedImage,
+        mimeType: texture.getMimeType(),
+        row: {
+          textureIndex,
+          name: textureName,
+          status: retainSource ? "retained-source" : "encoded",
+          sourceFormat: mimeType,
+          inputBytes: image.byteLength,
+          outputBytes: ownedImage?.byteLength ?? 0,
+          width: metadata.width ?? 0,
+          height: metadata.height ?? 0,
+          hasAlpha: Boolean(metadata.hasAlpha),
+          resizeRequired: oversized,
+          decodedBytes: (metadata.width ?? 0) * (metadata.height ?? 0)
+            * (metadata.hasAlpha ? 4 : 3),
+          oversized,
+          colorTexture,
+          metadataMs,
+          transformMs,
+          copyMs,
+          totalMs: metadataMs + transformMs + copyMs,
+        },
+      };
+      return result;
+    })();
+    resultCache.set(cacheKey, operation);
+    const result = await operation;
+    rows[textureIndex] = result.row;
+  }
+
+  async function worker() {
+    while (cursor < textures.length) {
+      const textureIndex = cursor++;
+      await processOne(textures[textureIndex], textureIndex);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, textures.length) }, () => worker()));
+  const encoded = rows.filter((row) => row?.status === "encoded").length;
+  const cacheHits = rows.filter((row) => row?.status === "cache-hit").length;
+  const passthrough = rows.filter((row) => row?.status === "passthrough").length;
+  const retainedSource = rows.filter((row) => row?.status === "retained-source").length;
+  const resized = rows.filter((row) => row?.resizeRequired).length;
+  const sourcePassthrough = rows.filter((row) => row?.status === "source-passthrough").length;
+  return {
+    concurrency,
+    encoded,
+    cacheHits,
+    passthrough,
+    retainedSource,
+    resized,
+    sourcePassthrough,
+    rows,
+  };
+}
+
 export async function optimizeModel({
   inputPath,
   outputPath,
@@ -202,6 +410,7 @@ export async function optimizeModel({
   }
   console.info(`Reading ${inputPath}...`);
   const document = await timed("read", () => io.read(inputPath));
+  const protectLineIdentities = hasIdentitySensitiveLines(document);
   const before = await timed("collectBefore", () => collectStats(document));
   const classification = classifyModelComplexity(sourceAnalysis ?? before);
   const optimizationPath = optimizationPathFor(classification.complexityClass);
@@ -256,7 +465,10 @@ export async function optimizeModel({
     if (profile.runtimeInstancing) {
       await timed("instance", () => document.transform(instance({ min: profile.minimumInstanceCount })));
     }
-  } else if (classification.complexityClass === COMPLEXITY_CLASSES.MEDIUM) {
+  } else if ([
+    COMPLEXITY_CLASSES.MEDIUM,
+    COMPLEXITY_CLASSES.TEXTURE_HEAVY,
+  ].includes(classification.complexityClass)) {
     // Join compatible static sibling meshes within each hierarchy level. This
     // avoids one global building mesh while still batching exact materials and
     // preserving world-space geometry.
@@ -296,36 +508,10 @@ export async function optimizeModel({
     })));
   }
 
-  await timed("textures", async () => {
-  for (const texture of document.getRoot().listTextures()) {
-    const image = texture.getImage();
-    if (!image) continue;
-
-    const mimeType = texture.getMimeType();
-    if (!["image/jpeg", "image/png", "image/webp"].includes(mimeType)) continue;
-
-    const metadata = await sharp(image).metadata();
-    const oversized = Math.max(metadata.width ?? 0, metadata.height ?? 0)
-      > profile.maxTextureSize;
-    const needsWebP = mimeType !== "image/webp";
-    if (!oversized && !needsWebP) continue;
-
-    const colorTexture = getTextureColorSpace(texture) === "srgb";
-    await compressTexture(texture, {
-      encoder: sharp,
-      targetFormat: "webp",
-      // glTF Transform uses a 0-100 effort scale and maps 100 to Sharp's WebP
-      // effort 6. The previous value 6 effectively mapped to effort 0.
-      effort: profile.webpEffort,
-      ...(oversized
-        ? { resize: [profile.maxTextureSize, profile.maxTextureSize] }
-        : {}),
-      ...(colorTexture
-        ? { quality: profile.colorTextureQuality }
-        : { lossless: true }),
-    });
-  }
-  });
+  // Bound native image work to avoid an unbounded Sharp queue. Results are
+  // installed by stable texture index, and each payload is copied out of
+  // Sharp's reusable Buffer pool before GLB serialization.
+  const textureProcessing = await timed("textures", () => processTextures(document, profile));
 
   if (document.getRoot().listTextures().some((texture) => texture.getMimeType() === "image/webp")) {
     const existingWebPExtension = document
@@ -357,6 +543,26 @@ export async function optimizeModel({
     .find((extension) => extension.extensionName === EXTMeshGPUInstancing.EXTENSION_NAME);
   if (instancingExtension) instancingExtension.setRequired(true);
 
+  // Scene-wide draw-call reduction, independent of the complexity class: join
+  // static opaque triangles that share one final material. Runs after material
+  // dedup and instancing so material identity and instance batches are final.
+  let staticTriangleMerge = null;
+  if (profile.staticTriangleMerge && classification.complexityClass !== COMPLEXITY_CLASSES.SMALL) {
+    staticTriangleMerge = await timed("mergeStaticTriangles", () => mergeStaticTriangles(document));
+    console.info(
+      `Static triangle merge: ${staticTriangleMerge.inputPrimitives} -> ${staticTriangleMerge.outputPrimitives} scene primitives in ${staticTriangleMerge.groupCount} group(s).`,
+    );
+    if (staticTriangleMerge.groupCount > 0) {
+      await timed("pruneAfterTriangleMerge", () => document.transform(prune({
+        keepAttributes: true,
+        keepExtras: false,
+        keepLeaves: false,
+        keepSolidTextures: true,
+      })));
+    }
+  }
+
+  const lineMerge = await timed("mergeStaticLines", () => protectLineIdentities ? {groups:[],preserved:[{reason:"source identity/animation/multiple-scenes gate"}]} : mergeStaticLines(document));
   const after = await timed("collectAfter", () => collectStats(document));
   if (profile.preserveRenderedTriangles && after.sceneTriangles !== before.sceneTriangles) {
     throw new Error(
@@ -375,10 +581,13 @@ export async function optimizeModel({
         strategy: optimizationPath,
         complexity: classification,
         consolidation,
+        staticTriangleMerge,
         input: path.basename(inputPath),
         output: path.basename(outputPath),
         before,
         after,
+    lineMerge,
+        textureProcessing,
         timings,
       }, null, 2)}\n`,
       "utf8",
@@ -388,10 +597,13 @@ export async function optimizeModel({
   return {
     before,
     after,
+    lineMerge,
     timings,
     complexity: classification,
     optimizationPath,
     consolidation,
+    staticTriangleMerge,
+    textureProcessing,
   };
 }
 

@@ -3,6 +3,7 @@ import path from "node:path";
 import { format } from "node:util";
 import { fileURLToPath } from "node:url";
 import { startPreview } from "./preview-server.mjs";
+import { assertPublishedArtifactMetadata } from "./published-artifact-validation.mjs";
 import {
   printMetadataSummary,
   publishQuietly,
@@ -48,6 +49,7 @@ async function main() {
 
   console.info("[1/3] Publishing...");
   const { metadata } = await publishQuietly(sourcePath);
+  assertPublishedArtifactMetadata(metadata);
 
   console.info("[2/3] Validation passed.\n");
   printMetadataSummary(metadata);
