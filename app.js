@@ -184,8 +184,10 @@ function applyPerspectiveOrbitBounds() {
 }
 
 function applyNearOrthographicBounds(radius) {
-  const minimumRadius = Math.max(radius * 0.001, 0.000001);
-  const maximumRadius = Math.max(radius * 100, minimumRadius * 10);
+  const limits = window.__instancingCamera?.getLimits?.(NEAR_ORTHOGRAPHIC_FOV_DEG, true);
+  const diagonal = window.__instancingCamera?.getBounds?.()?.diagonal || modelDiagonal;
+  const minimumRadius = limits?.minRadius ?? diagonal;
+  const maximumRadius = limits?.maxRadius ?? diagonal / (2 * Math.sin(radians(NEAR_ORTHOGRAPHIC_FOV_DEG) / 2)) * 3;
   modelViewer.minCameraOrbit = `auto auto ${minimumRadius}m`;
   modelViewer.maxCameraOrbit = `auto auto ${maximumRadius}m`;
 }
@@ -203,16 +205,25 @@ function setViewMode(mode, { restoreCanonical = false } = {}) {
 
   const previousMode = viewMode;
   if (previousMode === VIEW_MODES.PERSPECTIVE) {
-    perspectiveFieldOfView = currentFieldOfView;
+    perspectiveFieldOfView = Number.parseFloat(modelViewer.fieldOfView) || perspectiveFieldOfView;
   }
   const targetFieldOfView = mode === VIEW_MODES.PERSPECTIVE
     ? perspectiveFieldOfView
     : NEAR_ORTHOGRAPHIC_FOV_DEG;
-  const targetRadius = framedRadius(
+  let targetRadius = framedRadius(
     orbit.radius,
     currentFieldOfView,
-    targetFieldOfView,
+    window.__instancingCamera?.effectiveFov?.(targetFieldOfView) ?? targetFieldOfView,
   );
+  if (mode === VIEW_MODES.PERSPECTIVE && previousMode !== VIEW_MODES.PERSPECTIVE) {
+    const bounds = window.__instancingCamera?.getBounds?.();
+    const target = modelViewer.getCameraTarget?.();
+    if (bounds && target) {
+      // A tiny-FOV zoom must not teleport the perspective eye inside the model.
+      const targetOffset = Math.hypot(target.x - bounds.center[0], target.y - bounds.center[1], target.z - bounds.center[2]);
+      targetRadius = Math.max(targetRadius, bounds.diagonal * 0.55 + targetOffset);
+    }
+  }
 
   viewMode = mode;
   modelViewer.minFieldOfView = "0.5deg";
@@ -252,7 +263,7 @@ function setPerspectiveFov(value) {
   const orbit = modelViewer.getCameraOrbit?.();
   const currentFov = Number(modelViewer.getFieldOfView?.());
   if (!orbit || !Number.isFinite(orbit.radius) || !Number.isFinite(currentFov)) return false;
-  const targetRadius = framedRadius(orbit.radius, currentFov || previousFov, nextFov);
+  const targetRadius = framedRadius(orbit.radius, currentFov || previousFov, window.__instancingCamera?.effectiveFov?.(nextFov) ?? nextFov);
   modelViewer.fieldOfView = `${nextFov}deg`;
   modelViewer.cameraOrbit = `${orbit.theta}rad ${orbit.phi}rad ${targetRadius}m`;
   return true;
@@ -318,7 +329,7 @@ function enterFaceView(clientX, clientY) {
   const targetRadius = framedRadius(
     snapshot.orbit.radius,
     snapshot.fieldOfView,
-    NEAR_ORTHOGRAPHIC_FOV_DEG,
+    window.__instancingCamera?.effectiveFov?.(NEAR_ORTHOGRAPHIC_FOV_DEG) ?? NEAR_ORTHOGRAPHIC_FOV_DEG,
   );
   const previousCameraState = viewMode === VIEW_MODES.FACE
     ? faceView?.previousCameraState ?? snapshot
@@ -369,6 +380,11 @@ modelViewer.addEventListener("load", () => {
 });
 
 modelViewer.addEventListener("camera-change", updateAdaptiveZoomSensitivity);
+window.addEventListener("viewer-canonical-bounds", (event) => {
+  modelDiagonal = event.detail.diagonal;
+  defaultTarget = event.detail.center.map(value => `${value}m`).join(" ");
+  updateAdaptiveZoomSensitivity();
+});
 
 modelViewer.addEventListener("dblclick", (event) => {
   const now = performance.now();
@@ -429,9 +445,9 @@ modelViewer.addEventListener("pointermove", (event) => {
   }
 }, { capture: true });
 
-modelViewer.addEventListener("wheel", () => {
-  userNavigationStarted = true;
-}, { passive: true });
+window.addEventListener("wheel", (event) => {
+  if (event.composedPath().includes(modelViewer)) userNavigationStarted = true;
+}, { capture: true, passive: true });
 
 modelViewer.addEventListener("pointerup", (event) => {
   if (event.pointerType === "pen") {
@@ -584,3 +600,8 @@ Object.defineProperty(window, "__viewerViewMode", {
 
 updateFovUI();
 updateViewModeUI();
+
+// Desktop anchored dolly; native touch/pinch and explicit rollback remain available.
+if (new URLSearchParams(location.search).get("legacyZoom") !== "1") {
+  void import("./zoom-wheel.js");
+}

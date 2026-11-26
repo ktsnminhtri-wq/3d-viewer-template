@@ -3,28 +3,42 @@
   const TOKEN_PREFIX = "cloud-project-token:";
   const ACTIVE_STATUSES = new Set(["QUEUED", "PROCESSING"]);
   const STATUS_LABELS = {
-    QUEUED: "Đang chờ máy xử lý",
-    PROCESSING: "Đang tối ưu mô hình…",
-    READY: "Sẵn sàng để xem",
-    FAILED: "Xử lý thất bại",
+    QUEUED: "Queued",
+    PROCESSING: "Processing",
+    READY: "Ready",
+    FAILED: "Failed",
   };
   const ids = [
     "dashboardView", "detailView", "projectList", "emptyState", "dashboardError",
     "createProjectButton", "emptyCreateButton", "createDialog", "createProjectForm",
-    "projectNameInput", "createError", "confirmCreateButton", "backButton", "detailTitle",
+    "projectNameInput", "createError", "confirmCreateButton", "closeCreateDialogButton", "cancelCreateButton",
+    "backButton", "detailTitle",
     "detailStatus", "detailFilename", "detailUpdated", "detailProjectId", "detailError",
     "readyActions", "openViewerLink", "copyShareButton", "uploadPanel", "uploadTitle",
     "uploadHelp", "modelFile", "fileLabel", "uploadButton", "progressPanel", "progressLabel",
     "progressValue", "progressBar", "readOnlyNote",
+    "authView", "authMessage", "signInButton", "signOutButton", "currentUser", "authRetryButton",
+    "legacyPanel", "legacyList", "legacyMessage",
+    "projectSearchInput", "projectCountBadge", "userProfileArea", "userAvatar",
   ];
   const elements = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
   const params = new URLSearchParams(location.search);
   const localDefault = ["localhost", "127.0.0.1"].includes(location.hostname) ? "http://localhost:8787" : "";
-  const apiBase = (params.get("api") || window.CLOUD_MVP_CONFIG?.apiBaseUrl || localDefault).replace(/\/$/, "");
+  // Never send a session token to a URL supplied by an arbitrary dashboard link.
+  const apiBase = (window.CLOUD_MVP_CONFIG?.apiBaseUrl || localDefault).replace(/\/$/, "");
   const viewerPath = window.CLOUD_MVP_CONFIG?.viewerPath || "./";
   let activeProject = null;
   let pollTimer = null;
   let uploadInProgress = false;
+  let currentUser = null;
+  let authGeneration = 0;
+  let routeGeneration = 0;
+  let legacyLoaded = false;
+  let cachedProjects = [];
+  let searchQuery = "";
+  let createInProgress = false;
+  let createDialogTrigger = null;
+  let isBackdropPointerDown = false;
 
   function readCatalog() {
     let entries = [];
@@ -45,49 +59,73 @@
     return [...byId.values()];
   }
 
-  function saveProjectCredential(projectId, editToken) {
-    const catalog = readCatalog().filter((entry) => entry.projectId !== projectId);
-    catalog.push({ projectId, editToken });
-    localStorage.setItem(CATALOG_KEY, JSON.stringify(catalog));
-    localStorage.setItem(`${TOKEN_PREFIX}${projectId}`, editToken);
-  }
-
-  function projectToken(projectId) {
-    return readCatalog().find((entry) => entry.projectId === projectId)?.editToken || "";
-  }
-
   async function api(path, options = {}) {
-    if (!apiBase) throw new Error("Chưa cấu hình Cloud API URL.");
-    const response = await fetch(`${apiBase}${path}`, options);
+    if (!apiBase) throw new Error("Cloud API URL is not configured.");
+    const generation = authGeneration;
+    const token = await window.CloudAuth.token();
+    if (generation !== authGeneration || !currentUser) throw new Error("Authentication session has changed.");
+    const headers = new Headers(options.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    const response = await fetch(`${apiBase}${path}`, { ...options, headers });
     const body = response.status === 204 ? null : await response.json().catch(() => null);
-    if (!response.ok) throw new Error(body?.error || `Cloud API trả về HTTP ${response.status}.`);
+    if (generation !== authGeneration || !currentUser) throw new Error("Authentication session has changed.");
+    if (response.status === 401) {
+      authState({ status: "error", message: "Session expired. Please sign out and sign in again." });
+    }
+    if (!response.ok) throw new Error(body?.error || `Cloud API error (HTTP ${response.status}).`);
     return body;
   }
 
   function formatDate(value) {
     if (!value) return "—";
     const date = new Date(value);
-    return Number.isNaN(date.valueOf()) ? "—" : new Intl.DateTimeFormat("vi-VN", {
+    return Number.isNaN(date.valueOf()) ? "—" : new Intl.DateTimeFormat("en-US", {
       dateStyle: "medium",
       timeStyle: "short",
     }).format(date);
   }
 
+  function formatFileSize(bytes) {
+    if (!bytes || bytes <= 0 || !Number.isFinite(bytes)) return "";
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatRelativeTime(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.valueOf())) return "";
+    const diffSec = Math.max(0, Math.round((Date.now() - date.getTime()) / 1000));
+    if (diffSec < 60) return "just now";
+    const diffMin = Math.round(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHour = Math.round(diffMin / 60);
+    if (diffHour < 24) return `${diffHour}h ago`;
+    const diffDay = Math.round(diffHour / 24);
+    if (diffDay < 30) return `${diffDay}d ago`;
+    return formatDate(value);
+  }
+
   function statusLabel(project) {
-    if (!project?.status) return "Chưa có mô hình";
-    if (project.status === "FAILED" && project.ready) return "Model mới bị lỗi · bản cũ vẫn an toàn";
+    if (!project?.status) return "No Model";
+    if (project.status === "FAILED" && project.ready) return "Update failed · Prior version active";
     return STATUS_LABELS[project.status] || project.status;
   }
 
   function makeStatus(project) {
     const status = document.createElement("span");
     status.className = "status-pill";
-    status.dataset.status = project.status || "";
-    status.textContent = statusLabel(project);
+    const statusCode = project.ready ? "READY" : (project.status || "NO_MODEL");
+    status.dataset.status = statusCode;
+    const dot = document.createElement("span");
+    dot.className = "status-dot";
+    dot.setAttribute("aria-hidden", "true");
+    status.append(dot, document.createTextNode(statusLabel(project)));
     return status;
   }
 
   function setNotice(element, message = "") {
+    if (!element) return;
     element.textContent = message;
     element.hidden = !message;
   }
@@ -106,60 +144,204 @@
     return url.href;
   }
 
+  function thumbnailURL(project) {
+    if (!project.thumbnailAvailable || !project.thumbnailVersion) return "";
+    return `${apiBase}/api/projects/${encodeURIComponent(project.projectId)}/thumbnail/${encodeURIComponent(project.thumbnailVersion)}`;
+  }
+
   function projectDetailURL(projectId) {
     const url = new URL("./cloud.html", location.href);
     url.searchParams.set("project", projectId);
     if (params.get("api")) url.searchParams.set("api", apiBase);
-    return url;
+    return url.href;
+  }
+
+  function createThumbnailPlaceholder() {
+    const placeholder = document.createElement("div");
+    placeholder.className = "thumbnail-empty";
+    placeholder.innerHTML = `
+      <svg class="brand-cube" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity: 0.35;" aria-hidden="true">
+        <path d="M12 2.5L20.5 7.4V16.6L12 21.5L3.5 16.6V7.4L12 2.5Z"/>
+        <path d="M12 2.5V21.5"/>
+        <path d="M20.5 7.4L12 12.3L3.5 7.4"/>
+      </svg>
+    `;
+    return placeholder;
   }
 
   function renderProjectCard(project) {
     const card = document.createElement("article");
     card.className = "project-card";
-    const header = document.createElement("div");
-    header.className = "project-card-header";
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", `Open ${project.projectName}`);
+
+    // Thumbnail area
+    const thumbnail = document.createElement("div");
+    thumbnail.className = "project-thumbnail";
+    thumbnail.append(makeStatus(project));
+
+    if (project.ready) {
+      const thumbnailSource = thumbnailURL(project);
+      if (thumbnailSource) {
+        const image = document.createElement("img");
+        image.alt = project.projectName || "";
+        image.loading = "lazy";
+        image.decoding = "async";
+        image.src = thumbnailSource;
+        image.addEventListener("error", () => {
+          image.remove();
+          thumbnail.append(createThumbnailPlaceholder());
+        });
+        thumbnail.append(image);
+      } else {
+        thumbnail.append(createThumbnailPlaceholder());
+      }
+
+      const openButton = document.createElement("a");
+      openButton.className = "card-open-btn card-viewer-link";
+      openButton.href = viewerURL(project);
+      openButton.textContent = "Open ↗";
+      openButton.title = "Open in 3D Viewer";
+      openButton.addEventListener("click", (event) => event.stopPropagation());
+      thumbnail.append(openButton);
+    } else if (project.status === "PROCESSING" || project.status === "QUEUED") {
+      const proc = document.createElement("div");
+      proc.className = "thumbnail-processing";
+      proc.innerHTML = `
+        <svg class="brand-cube processing-cube" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2.5L20.5 7.4V16.6L12 21.5L3.5 16.6V7.4L12 2.5Z"/>
+          <path d="M12 2.5V21.5"/>
+          <path d="M20.5 7.4L12 12.3L3.5 7.4"/>
+        </svg>
+        <div class="processing-track" aria-hidden="true"><span class="processing-bar"></span></div>
+        <span class="processing-label">${project.status === "QUEUED" ? "Queued for processing" : "Optimizing model…"}</span>
+      `;
+      thumbnail.append(proc);
+    } else if (project.status === "FAILED") {
+      const fail = document.createElement("div");
+      fail.className = "thumbnail-empty";
+      fail.innerHTML = `
+        <span class="upload-pill-btn" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.25);">
+          Processing failed
+        </span>
+        <span class="upload-subtext">Click to manage and retry</span>
+      `;
+      thumbnail.append(fail);
+    } else {
+      // Empty / No model state
+      const emptyZone = document.createElement("div");
+      emptyZone.className = "thumbnail-empty";
+      emptyZone.innerHTML = `
+        <span class="upload-pill-btn">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          Upload GLB
+        </span>
+        <span class="upload-subtext">or drag & drop</span>
+      `;
+      thumbnail.append(emptyZone);
+    }
+
+    // Body area
+    const body = document.createElement("div");
+    body.className = "project-card-body";
+
+    const rowTop = document.createElement("div");
+    rowTop.className = "project-card-row-top";
     const title = document.createElement("h2");
-    title.textContent = project.projectName;
-    header.append(title, makeStatus(project));
-    const file = document.createElement("p");
-    file.className = "project-file";
-    file.textContent = project.sourceFilename || "Chưa tải model";
-    const footer = document.createElement("div");
-    footer.className = "project-card-footer";
-    const updated = document.createElement("time");
-    updated.dateTime = project.updatedAt || "";
-    updated.textContent = formatDate(project.updatedAt);
+    title.className = "project-card-title";
+    title.textContent = project.projectName || "Untitled Project";
+    const filename = document.createElement("span");
+    filename.className = "project-card-filename";
+    filename.textContent = project.sourceFilename || (project.ready ? "model.glb" : "No model");
+    rowTop.append(title, filename);
+
+    const rowBottom = document.createElement("div");
+    rowBottom.className = "project-card-row-bottom";
+    const meta = document.createElement("span");
+    meta.className = "project-card-meta";
+    const sizeText = formatFileSize(project.outputSize || project.sourceSize);
+    const timeText = formatRelativeTime(project.updatedAt);
+    if (project.ready) {
+      meta.textContent = [sizeText, timeText].filter(Boolean).join(" · ") || timeText || "Ready";
+    } else if (project.status === "PROCESSING" || project.status === "QUEUED") {
+      meta.textContent = [sizeText, project.status === "QUEUED" ? "Queued" : "Optimizing"].filter(Boolean).join(" · ");
+    } else if (project.status === "FAILED") {
+      meta.textContent = "Processing failed";
+    } else {
+      meta.textContent = "Ready for scene upload";
+    }
+
+    // Retain card-link for test fixtures and keyboard navigation
     const link = document.createElement("a");
     link.className = "card-link";
     link.href = projectDetailURL(project.projectId);
-    link.textContent = "Mở dự án";
-    footer.append(updated, link);
-    card.append(header, file, footer);
+    link.textContent = "Manage Project";
+    rowBottom.append(meta, link);
+
+    body.append(rowTop, rowBottom);
+    card.append(thumbnail, body);
+
+    card.addEventListener("click", (event) => {
+      if (event.target.closest(".card-open-btn")) return;
+      navigateToProject(project.projectId);
+    });
+    card.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        navigateToProject(project.projectId);
+      }
+    });
+
     return card;
   }
 
+  function applyFilterAndRender() {
+    let filtered = cachedProjects;
+    if (searchQuery) {
+      filtered = cachedProjects.filter((p) => {
+        const name = (p.projectName || "").toLowerCase();
+        const file = (p.sourceFilename || "").toLowerCase();
+        return name.includes(searchQuery) || file.includes(searchQuery);
+      });
+    }
+
+    if (elements.projectCountBadge) {
+      const count = filtered.length;
+      elements.projectCountBadge.textContent = `${count} ${count === 1 ? "model" : "models"}`;
+    }
+
+    if (cachedProjects.length > 0 && filtered.length === 0) {
+      const notice = document.createElement("p");
+      notice.className = "notice";
+      notice.textContent = `No models found matching "${searchQuery}".`;
+      elements.projectList.replaceChildren(notice);
+    } else {
+      elements.projectList.replaceChildren(...filtered.map(renderProjectCard));
+    }
+
+    elements.emptyState.hidden = cachedProjects.length > 0;
+  }
+
   async function loadDashboard() {
+    if (!currentUser) return;
+    const generation = ++routeGeneration;
     clearTimeout(pollTimer);
     elements.dashboardView.hidden = false;
     elements.detailView.hidden = true;
     setNotice(elements.dashboardError);
-    const catalog = readCatalog();
-    if (!catalog.length) {
-      elements.projectList.replaceChildren();
-      elements.emptyState.hidden = false;
-      return;
-    }
     try {
-      const result = await api("/api/projects/list", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projects: catalog }),
-      });
-      const projects = result.projects || [];
-      elements.projectList.replaceChildren(...projects.map(renderProjectCard));
-      elements.emptyState.hidden = projects.length > 0;
-      if (projects.some((project) => ACTIVE_STATUSES.has(project.status))) pollTimer = setTimeout(loadDashboard, 5000);
+      const result = await api("/api/projects");
+      if (generation !== routeGeneration || !currentUser) return;
+      cachedProjects = result.projects || [];
+      applyFilterAndRender();
+      if (!legacyLoaded) await loadLegacyProjects(new Set(cachedProjects.map((project) => project.projectId)));
+      if (generation !== routeGeneration || !currentUser) return;
+      if (cachedProjects.some((project) => ACTIVE_STATUSES.has(project.status))) {
+        pollTimer = setTimeout(loadDashboard, 5000);
+      }
     } catch (error) {
+      if (generation !== routeGeneration || !currentUser) return;
       setNotice(elements.dashboardError, error.message);
       pollTimer = setTimeout(loadDashboard, 10000);
     }
@@ -167,13 +349,13 @@
 
   function renderDetail(project) {
     activeProject = project;
-    const token = projectToken(project.projectId);
+    const token = Boolean(currentUser);
     elements.detailTitle.textContent = project.projectName;
     const nextStatus = makeStatus(project);
     nextStatus.id = "detailStatus";
     elements.detailStatus.replaceWith(nextStatus);
     elements.detailStatus = nextStatus;
-    elements.detailFilename.textContent = project.sourceFilename || "Chưa tải model";
+    elements.detailFilename.textContent = project.sourceFilename || "No model uploaded";
     elements.detailUpdated.textContent = formatDate(project.updatedAt);
     elements.detailProjectId.textContent = project.projectId;
     elements.readyActions.hidden = !project.ready;
@@ -184,28 +366,41 @@
     elements.modelFile.closest(".file-picker").hidden = !token;
     elements.uploadButton.hidden = !token;
     if (token) {
-      elements.uploadTitle.textContent = project.ready ? "Thay model" : "Tải model lên";
+      elements.uploadTitle.textContent = project.ready ? "Replace Model" : "Upload Model";
       elements.uploadHelp.textContent = project.ready
-        ? "Bản hiện tại vẫn hoạt động cho tới khi model mới xử lý thành công."
-        : "Chọn một file GLB để bắt đầu xử lý.";
+        ? "The current ready model remains active until the new upload completes processing."
+        : "Select a .glb file to begin processing.";
       elements.uploadButton.disabled = !elements.modelFile.files?.[0] || ACTIVE_STATUSES.has(project.status);
     } else {
-      elements.uploadTitle.textContent = "Quyền xem";
-      elements.uploadHelp.textContent = "Bạn đang xem thông tin dự án qua link công khai.";
+      elements.uploadTitle.textContent = "View Access";
+      elements.uploadHelp.textContent = "Viewing project information via public share link.";
     }
   }
 
   async function loadDetail(projectId) {
+    if (!currentUser) return;
+    const generation = ++routeGeneration;
     clearTimeout(pollTimer);
     elements.dashboardView.hidden = true;
     elements.detailView.hidden = false;
+    activeProject = null;
+    elements.detailTitle.textContent = "Loading…";
+    elements.uploadPanel.hidden = true;
+    elements.readyActions.hidden = true;
     try {
-      const project = await api(`/api/projects/${encodeURIComponent(projectId)}`);
+      const project = await api(`/api/projects/${encodeURIComponent(projectId)}/manage`);
+      if (generation !== routeGeneration || !currentUser) return;
       renderDetail(project);
-      if (ACTIVE_STATUSES.has(project.status) && !uploadInProgress) pollTimer = setTimeout(() => loadDetail(projectId), 4000);
+      if (ACTIVE_STATUSES.has(project.status) && !uploadInProgress) {
+        pollTimer = setTimeout(() => loadDetail(projectId), 4000);
+      }
     } catch (error) {
-      elements.detailTitle.textContent = "Không thể mở dự án";
+      if (generation !== routeGeneration || !currentUser) return;
+      elements.detailTitle.textContent = "Unable to open project";
+      elements.uploadPanel.hidden = true;
+      elements.readyActions.hidden = true;
       setNotice(elements.detailError, error.message);
+      await loadLegacyProjects(new Set(), projectId);
     }
   }
 
@@ -214,19 +409,43 @@
     void loadDetail(projectId);
   }
 
-  function openCreateDialog() {
+  function openCreateDialog(event) {
+    if (!currentUser) return;
+    createDialogTrigger = event?.currentTarget || document.activeElement;
+    createInProgress = false;
     elements.createProjectForm.reset();
+    elements.projectNameInput.value = "";
     setNotice(elements.createError);
+    elements.confirmCreateButton.disabled = false;
+    if (elements.cancelCreateButton) elements.cancelCreateButton.disabled = false;
+    if (elements.closeCreateDialogButton) elements.closeCreateDialogButton.disabled = false;
     elements.createDialog.showModal();
     requestAnimationFrame(() => elements.projectNameInput.focus());
   }
 
+  function closeCreateDialog() {
+    if (createInProgress) return;
+    elements.createProjectForm.reset();
+    elements.projectNameInput.value = "";
+    setNotice(elements.createError);
+    if (elements.createDialog.open) {
+      elements.createDialog.close();
+    }
+    if (createDialogTrigger && typeof createDialogTrigger.focus === "function") {
+      createDialogTrigger.focus();
+    }
+    createDialogTrigger = null;
+  }
+
   elements.createProjectForm.addEventListener("submit", async (event) => {
-    if (event.submitter?.value === "cancel") return;
     event.preventDefault();
+    if (createInProgress) return;
     const name = elements.projectNameInput.value.trim();
     if (!name) return elements.projectNameInput.focus();
+    createInProgress = true;
     elements.confirmCreateButton.disabled = true;
+    if (elements.cancelCreateButton) elements.cancelCreateButton.disabled = true;
+    if (elements.closeCreateDialogButton) elements.closeCreateDialogButton.disabled = true;
     setNotice(elements.createError);
     try {
       const created = await api("/api/projects", {
@@ -234,13 +453,16 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
       });
-      saveProjectCredential(created.projectId, created.editToken);
+      createInProgress = false;
       elements.createDialog.close();
+      createDialogTrigger = null;
       navigateToProject(created.projectId);
     } catch (error) {
+      createInProgress = false;
       setNotice(elements.createError, error.message);
-    } finally {
       elements.confirmCreateButton.disabled = false;
+      if (elements.cancelCreateButton) elements.cancelCreateButton.disabled = false;
+      if (elements.closeCreateDialogButton) elements.closeCreateDialogButton.disabled = false;
     }
   });
 
@@ -253,14 +475,14 @@
       request.upload.addEventListener("progress", (event) => {
         if (!event.lengthComputable) return;
         elements.progressPanel.classList.remove("is-indeterminate");
-        const percent = Math.round(event.loaded / event.total * 100);
+        const percent = Math.round((event.loaded / event.total) * 100);
         elements.progressBar.style.width = `${percent}%`;
         elements.progressValue.textContent = `${percent}%`;
       });
       request.addEventListener("load", () => request.status >= 200 && request.status < 300
         ? resolve()
-        : reject(new Error(`Upload thất bại (HTTP ${request.status}).`)));
-      request.addEventListener("error", () => reject(new Error("Không thể kết nối tới kho lưu trữ.")));
+        : reject(new Error(`Upload failed (HTTP ${request.status}).`)));
+      request.addEventListener("error", () => reject(new Error("Unable to connect to model storage.")));
       request.send(file);
     });
   }
@@ -268,41 +490,40 @@
   elements.modelFile.addEventListener("change", () => {
     const file = elements.modelFile.files?.[0];
     const valid = Boolean(file?.name.toLowerCase().endsWith(".glb"));
-    elements.fileLabel.textContent = file?.name || "Chọn file .glb";
+    elements.fileLabel.textContent = file?.name || "Choose .glb file";
     elements.uploadButton.disabled = !valid || uploadInProgress || ACTIVE_STATUSES.has(activeProject?.status);
-    setNotice(elements.detailError, file && !valid ? "Vui lòng chọn đúng file .glb." : "");
+    setNotice(elements.detailError, file && !valid ? "Please select a valid .glb file." : "");
   });
 
   elements.uploadButton.addEventListener("click", async () => {
     const file = elements.modelFile.files?.[0];
     const projectId = activeProject?.projectId;
-    const editToken = projectToken(projectId);
-    if (!file || !projectId || !editToken) return;
+    if (!file || !projectId || !currentUser) return;
     uploadInProgress = true;
     elements.uploadButton.disabled = true;
     elements.progressPanel.hidden = false;
     elements.progressPanel.classList.add("is-indeterminate");
-    elements.progressLabel.textContent = "Đang chuẩn bị upload";
+    elements.progressLabel.textContent = "Preparing upload";
     elements.progressValue.textContent = "";
     elements.progressBar.style.width = "0%";
     setNotice(elements.detailError);
     try {
       const upload = await api(`/api/projects/${encodeURIComponent(projectId)}/uploads`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Project-Token": editToken },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename: file.name, contentType: file.type || "model/gltf-binary" }),
       });
-      elements.progressLabel.textContent = "Đang upload";
+      elements.progressLabel.textContent = "Uploading model";
       await uploadFile(upload.uploadUrl, file);
-      elements.progressLabel.textContent = "Đang đưa vào hàng đợi";
+      elements.progressLabel.textContent = "Queueing for optimization";
       await api(`/api/projects/${encodeURIComponent(projectId)}/queue`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Project-Token": editToken },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ jobId: upload.jobId, filename: file.name }),
       });
       elements.progressPanel.hidden = true;
       elements.modelFile.value = "";
-      elements.fileLabel.textContent = "Chọn file .glb";
+      elements.fileLabel.textContent = "Choose .glb file";
       await loadDetail(projectId);
     } catch (error) {
       setNotice(elements.detailError, error.message);
@@ -318,15 +539,65 @@
     const share = shareURL(activeProject);
     try {
       await navigator.clipboard.writeText(share);
-      elements.copyShareButton.textContent = "Đã sao chép";
-      setTimeout(() => { elements.copyShareButton.textContent = "Sao chép link"; }, 1800);
+      elements.copyShareButton.textContent = "Copied!";
+      setTimeout(() => { elements.copyShareButton.textContent = "Copy Link"; }, 1800);
     } catch {
-      window.prompt("Sao chép link này:", share);
+      window.prompt("Copy project link:", share);
     }
   });
 
   elements.createProjectButton.addEventListener("click", openCreateDialog);
   elements.emptyCreateButton.addEventListener("click", openCreateDialog);
+  elements.closeCreateDialogButton?.addEventListener("click", closeCreateDialog);
+  elements.cancelCreateButton?.addEventListener("click", closeCreateDialog);
+
+  elements.createDialog.addEventListener("cancel", (event) => {
+    if (createInProgress) {
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    closeCreateDialog();
+  });
+
+  elements.createDialog.addEventListener("pointerdown", (event) => {
+    if (event.target === elements.createDialog) {
+      const rect = elements.createDialog.getBoundingClientRect();
+      const isInside = (
+        event.clientX >= rect.left &&
+        event.clientX <= rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom
+      );
+      isBackdropPointerDown = !isInside;
+    } else {
+      isBackdropPointerDown = false;
+    }
+  });
+
+  elements.createDialog.addEventListener("click", (event) => {
+    if (isBackdropPointerDown && event.target === elements.createDialog) {
+      const rect = elements.createDialog.getBoundingClientRect();
+      const isInside = (
+        event.clientX >= rect.left &&
+        event.clientX <= rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom
+      );
+      if (!isInside) {
+        closeCreateDialog();
+      }
+    }
+    isBackdropPointerDown = false;
+  });
+
+  elements.createDialog.addEventListener("close", () => {
+    if (!createInProgress) {
+      elements.createProjectForm.reset();
+      elements.projectNameInput.value = "";
+      setNotice(elements.createError);
+    }
+  });
   elements.backButton.addEventListener("click", () => {
     const url = new URL("./cloud.html", location.href);
     if (params.get("api")) url.searchParams.set("api", apiBase);
@@ -334,12 +605,133 @@
     void loadDashboard();
   });
   addEventListener("popstate", () => {
+    if (!currentUser) return;
     const projectId = new URLSearchParams(location.search).get("project");
     if (projectId) void loadDetail(projectId);
     else void loadDashboard();
   });
 
-  const initialProject = params.get("project");
-  if (initialProject) void loadDetail(initialProject);
-  else void loadDashboard();
+  // Search input and keyboard shortcut ⌘K / Ctrl+K
+  elements.projectSearchInput?.addEventListener("input", () => {
+    searchQuery = elements.projectSearchInput.value.trim().toLowerCase();
+    applyFilterAndRender();
+  });
+  window.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      elements.projectSearchInput?.focus();
+      elements.projectSearchInput?.select();
+    }
+  });
+
+  async function loadLegacyProjects(ownedIds, onlyProjectId = null) {
+    let catalog;
+    try {
+      catalog = readCatalog().filter((entry) => !ownedIds.has(entry.projectId) && (!onlyProjectId || entry.projectId === onlyProjectId));
+    } catch {
+      setNotice(elements.dashboardError, "Unable to read legacy browser projects.");
+      return;
+    }
+    elements.legacyList.replaceChildren();
+    elements.legacyMessage.textContent = "";
+    elements.legacyPanel.hidden = !catalog.length;
+    if (!catalog.length) { legacyLoaded = true; return; }
+    try {
+      const result = await api("/api/projects/list", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projects: catalog.slice(0, 100) }),
+      });
+      legacyLoaded = catalog.length <= 100;
+      const projects = result.projects.filter((project) => !ownedIds.has(project.projectId));
+      elements.legacyPanel.hidden = !projects.length;
+      if (onlyProjectId) elements.detailView.prepend(elements.legacyPanel);
+      else elements.dashboardView.insertBefore(elements.legacyPanel, elements.projectList);
+      for (const project of projects) {
+        const row = document.createElement("div");
+        row.className = "legacy-row";
+        const title = document.createElement("span");
+        title.textContent = project.projectName;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "button";
+        button.textContent = "Claim to this account";
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          try {
+            const credential = catalog.find((entry) => entry.projectId === project.projectId);
+            await api(`/api/projects/${encodeURIComponent(project.projectId)}/claim`, {
+              method: "POST",
+              headers: { "X-Project-Token": credential.editToken },
+            });
+            legacyLoaded = false;
+            row.remove();
+            if (onlyProjectId) {
+              elements.legacyPanel.hidden = true;
+              await loadDetail(project.projectId);
+            } else {
+              await loadDashboard();
+            }
+          } catch (error) {
+            elements.legacyMessage.textContent = error.message;
+            button.disabled = false;
+          }
+        });
+        row.append(title, button);
+        elements.legacyList.append(row);
+      }
+    } catch (error) {
+      elements.legacyMessage.textContent = error.message;
+    }
+  }
+
+  function authState(state) {
+    if (state.status === "signed-in" && currentUser?.id === state.user.id) return;
+    ++authGeneration;
+    ++routeGeneration;
+    clearTimeout(pollTimer);
+    currentUser = state.status === "signed-in" ? state.user : null;
+    activeProject = null;
+    legacyLoaded = false;
+    cachedProjects = [];
+    searchQuery = "";
+    if (elements.projectSearchInput) elements.projectSearchInput.value = "";
+    elements.projectList.replaceChildren();
+    elements.legacyList.replaceChildren();
+    elements.legacyPanel.hidden = true;
+    elements.dashboardView.hidden = true;
+    elements.detailView.hidden = true;
+    createInProgress = false;
+    createDialogTrigger = null;
+    isBackdropPointerDown = false;
+    if (elements.createDialog.open) elements.createDialog.close();
+    elements.modelFile.value = "";
+    elements.readyActions.hidden = true;
+    elements.progressPanel.hidden = true;
+    elements.authView.hidden = Boolean(currentUser);
+    elements.createProjectButton.hidden = !currentUser;
+    elements.currentUser.hidden = !currentUser;
+    elements.currentUser.textContent = currentUser?.label || "";
+    if (elements.userProfileArea) elements.userProfileArea.hidden = !currentUser;
+    if (elements.userAvatar) {
+      const label = currentUser?.label || "3D";
+      elements.userAvatar.textContent = label.slice(0, 2).toUpperCase();
+    }
+    elements.signOutButton.hidden = !(currentUser || state.status === "error");
+    elements.signInButton.hidden = state.status !== "signed-out";
+    elements.authRetryButton.hidden = state.status !== "error";
+    elements.authMessage.textContent = state.status === "error" ? state.message
+      : state.status === "checking" ? "Checking session…"
+      : "Sign in to manage projects and review models across your devices.";
+    if (currentUser) {
+      const projectId = new URLSearchParams(location.search).get("project");
+      if (projectId) void loadDetail(projectId);
+      else void loadDashboard();
+    }
+  }
+
+  elements.signInButton.addEventListener("click", () => window.CloudAuth.signIn());
+  elements.signOutButton.addEventListener("click", () => { void window.CloudAuth.signOut().catch(() => {}); });
+  elements.authRetryButton.addEventListener("click", () => location.reload());
+  void window.CloudAuth.init(apiBase, authState).catch((error) => authState({ status: "error", message: error.message }));
 })();

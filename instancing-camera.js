@@ -1,85 +1,53 @@
-(function initializeInstancedModelFraming() {
-  const modelViewer = document.querySelector("#modelViewer");
-  if (!modelViewer) return;
-
-  const search = new URLSearchParams(window.location.search);
-  const requestedModel = search.get("model") || modelViewer.dataset.defaultModel || "./model.glb";
-  const modelURL = new URL(requestedModel, document.baseURI);
-  const metadataURL = new URL("./metadata.json", modelURL);
-  const version = search.get("v");
-  if (version) metadataURL.searchParams.set("v", version);
-
-  const metadataPromise = fetch(metadataURL)
-    .then((response) => {
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response.json();
-    })
-    .then((metadata) => {
-      const usesInstancing = metadata?.extensions?.used?.includes("EXT_mesh_gpu_instancing");
-      const center = metadata?.bounds?.center;
-      const size = metadata?.bounds?.size;
-      const validBounds = [center, size].every(
-        (values) => Array.isArray(values) && values.length === 3 && values.every(Number.isFinite),
-      );
-
-      return usesInstancing && validBounds ? { center, size } : null;
-    })
-    .catch((error) => {
-      console.warn("Không thể đọc metadata để hiệu chỉnh camera:", error);
-      return null;
-    });
-
-  const loadedPromise = modelViewer.loaded
-    ? Promise.resolve()
-    : new Promise((resolve) => {
-        modelViewer.addEventListener("load", resolve, { once: true });
-      });
-
-  let framing = null;
-
-  function applyFraming({ resetTarget = false } = {}) {
-    if (!framing) return;
-
-    const currentOrbit = modelViewer.getCameraOrbit?.();
-    const theta = resetTarget ? 0 : currentOrbit?.theta ?? 0;
-    const phi = resetTarget ? (75 * Math.PI) / 180 : currentOrbit?.phi ?? (75 * Math.PI) / 180;
-    const radius = resetTarget ? framing.radius : currentOrbit?.radius ?? framing.radius;
-
-    if (resetTarget) {
-      modelViewer.cameraTarget = `${framing.center[0]}m ${framing.center[1]}m ${framing.center[2]}m`;
-    }
-    modelViewer.cameraOrbit = `${theta}rad ${phi}rad ${radius}m`;
-    modelViewer.minCameraOrbit = `auto auto ${framing.minRadius}m`;
-    modelViewer.maxCameraOrbit = `auto auto ${framing.maxRadius}m`;
-    modelViewer.jumpCameraToGoal?.();
+(async function initializeCanonicalModelFraming() {
+  const viewer=document.querySelector('#modelViewer');if(!viewer)return;
+  const {canonicalBounds,orbitLimits,clippingPlanes}=await import('./camera-framing.js');
+  let framing=null,active=null,rawBounds=null,status='waiting';
+  function internal(description){let object=viewer;while(object){for(const key of Object.getOwnPropertySymbols(object))if(key.description===description)return viewer[key];object=Object.getPrototypeOf(object);}return null;}
+  Object.defineProperty(window,'__instancingCamera',{configurable:true,value:Object.freeze({
+    getFraming:()=>framing?{...framing,center:[...framing.center],size:[...framing.size]}:null,
+    getBounds:()=>active?{...active,center:[...active.center],size:[...active.size]}:null,
+    getLimits:(fov,iso)=>active?orbitLimits(active,fov,iso):null,
+    effectiveFov:(fov)=>2*Math.atan(Math.tan(fov*Math.PI/360)*Math.max(1,viewer.clientHeight/viewer.clientWidth))*180/Math.PI,
+    getDebug:()=>({status,source:active?.source,rawBounds}),
+  })});
+  const search=new URLSearchParams(location.search);
+  const modelURL=new URL(search.get('model')||viewer.dataset.defaultModel||'./model.glb',document.baseURI);
+  const reportURL=new URL('./metadata.json',modelURL);if(search.get('v'))reportURL.searchParams.set('v',search.get('v'));
+  const report=fetch(reportURL,{signal:AbortSignal.timeout(10000)}).then(r=>r.ok?r.json():null).then(canonicalBounds).catch(()=>null);
+  await customElements.whenDefined('model-viewer');
+  if(!viewer.loaded)await new Promise(resolve=>viewer.addEventListener('load',resolve,{once:true}));
+  const metadataBounds=await report;
+  if(!metadataBounds)console.warn('Camera metadata unavailable or invalid; falling back to model-viewer bounds. Instanced models require validated metadata.');
+  const dimensions=viewer.getDimensions(),center=viewer.getBoundingBoxCenter();
+  rawBounds={size:[dimensions.x,dimensions.y,dimensions.z],center:[center.x,center.y,center.z]};
+  active=metadataBounds||{...rawBounds,diagonal:Math.hypot(...rawBounds.size),source:'model-viewer'};
+  if(!(active.diagonal>0&&Number.isFinite(active.diagonal))){status='invalid-bounds';active=null;return;}
+  const limits=orbitLimits(active,35,false);framing={...active,radius:limits.fitRadius,...limits};
+  const scene=internal('scene');
+  // Narrow bridge for pinned model-viewer 4.0.0; no public clipping setter.
+  if(!scene?.camera?.isPerspectiveCamera||!scene.target?.matrixWorld||typeof scene.onBeforeRender!=='function'){
+    status='unsupported-model-viewer-internals';console.error('Camera adapter requires model-viewer 4.0.0.');return;
   }
-
-  Promise.all([metadataPromise, loadedPromise]).then(([bounds]) => {
-    if (!bounds) return;
-
-    const diagonal = Math.hypot(...bounds.size);
-    const halfFieldOfView = (30 * Math.PI) / 360;
-    const radius = (diagonal / 2) / Math.sin(halfFieldOfView);
-
-    framing = {
-      center: bounds.center,
-      radius,
-      minRadius: Math.max(radius * 0.05, 0.01),
-      maxRadius: radius * 5,
-    };
-
-    requestAnimationFrame(() => applyFraming({ resetTarget: true }));
-  });
-
-  Object.defineProperty(window, "__instancingCamera", {
-    configurable: true,
-    value: Object.freeze({
-      getFraming: () => framing ? {
-        center: [...framing.center],
-        radius: framing.radius,
-        minRadius: framing.minRadius,
-        maxRadius: framing.maxRadius,
-      } : null,
-    }),
-  });
+  const previous=scene.onBeforeRender;
+  // Sphere-based framing has a canonical aspect of 1, also on portrait screens.
+  scene.idealAspect=1;
+  const point=scene.camera.position.clone(),eye=point.clone();
+  function applyClipping(camera=scene.camera){
+    if(camera!==scene.camera)return;
+    point.set(...active.center).applyMatrix4(scene.target.matrixWorld);
+    camera.getWorldPosition(eye);
+    const clip=clippingPlanes(active.diagonal,eye.distanceTo(point));
+    if(camera.near!==clip.near||camera.far!==clip.far){camera.near=clip.near;camera.far=clip.far;camera.updateProjectionMatrix();}
+    const target=viewer.getCameraTarget();
+    scene.boundingSphere.center.copy(scene.getTarget());
+    scene.boundingSphere.radius=active.diagonal/2+Math.hypot(target.x-active.center[0],target.y-active.center[1],target.z-active.center[2]);
+  }
+  scene.onBeforeRender=function(renderer,currentScene,camera,...rest){previous.call(this,renderer,currentScene,camera,...rest);applyClipping(camera);};
+  status='active';
+  viewer.cameraTarget=active.center.map(v=>v+'m').join(' ');
+  viewer.minCameraOrbit='auto auto '+limits.minRadius+'m';
+  viewer.maxCameraOrbit='auto auto '+limits.maxRadius+'m';
+  viewer.cameraOrbit='0deg 75deg '+limits.fitRadius+'m';
+  viewer.jumpCameraToGoal();
+  window.dispatchEvent(new CustomEvent('viewer-canonical-bounds',{detail:active}));
 })();

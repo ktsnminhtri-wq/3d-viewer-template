@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Privacy Policy — Tri Labs</title>
+    <meta name="description" content="How Tri Labs handles account information, uploaded architectural models and public share links.">
+    <link rel="stylesheet" href="./legal.css">
+  </head>
+  <body>
+    <header class="legal-header"><a class="legal-brand" href="/">Tri Labs</a><a href="/">Back to app</a></header>
+    <main class="legal-main">
+      <p class="legal-description">Architectural model presentation and review platform.</p>
+      <h1>Privacy Policy</h1>
+      <p class="legal-date">Effective date: October 3, 2026</p>
+      <p>Tri Labs lets you create projects, upload architectural GLB files, process and store optimized model artifacts, view them in a browser, and share public read-only links. This policy describes how information is handled by the current service.</p>
+      <h2>Information we collect</h2>
+      <p>Account information is managed by our authentication provider, Clerk. Depending on how you sign in, this may include your email address, name, authentication identifiers and information supplied by a connected sign-in provider such as Google. Our app uses your verified account identifier to associate projects with your account and may display your email or name to you. Tri Labs does not store account passwords in its application database.</p>
+      <p>Project data includes project names, uploaded source models and their filenames, optimized models, model metadata, thumbnails, processing status and timestamps. Uploaded files may contain information that you or other people have included in the model. Please avoid uploading information you do not have permission to share.</p>
+      <h2>Authentication and browser storage</h2>
+      <p>Clerk manages authentication and session storage, including cookies or other browser storage needed to maintain your session. Tri Labs uses session tokens to verify access to private project actions. Browsers used before account ownership was introduced may retain legacy project identifiers and edit tokens locally so those projects can be claimed by their owner.</p>
+      <h2>How information is used</h2>
+      <p>We use this information to authenticate you, associate projects with your account, provide uploads and model processing, deliver models and thumbnails, support public sharing, and diagnose service errors. Our hosting and authentication providers may handle technical request information, such as IP addresses, browser information and operational logs, as part of providing and securing their services.</p>
+      <h2>Service providers</h2>
+      <p>Clerk provides authentication. Cloudflare Workers handles application requests, Cloudflare D1 stores project, account-identifier and processing records, and Cloudflare R2 stores uploaded files and generated artifacts. Model processing also runs on a developer-operated processing computer, which reads source models and produces optimized artifacts. These providers handle information needed for their respective services under their own policies.</p>
+      <h2>Public share links</h2>
+      <p>Anyone who obtains a public share link can view the project's name and current published model, along with its public thumbnail and viewer metadata, without signing in. Recipients can forward the link and may download or copy the model. Public responses do not include account email addresses, edit tokens or private source-file storage paths. Read-only sharing does not prevent copying.</p>
+      <p>Share links currently do not have an expiry or a self-service revocation control. Do not use them for confidential content that must remain restricted. A private storage bucket does not make the published model private once it is accessible through a share link.</p>
+      <h2>Data security</h2>
+      <p>We use HTTPS, verified authentication for account-owned project actions and private object storage. Access to published artifacts is intentionally available through public links. No system can guarantee absolute security; you are responsible for protecting your sign-in access and deciding what to upload or share.</p>
+      <h2>Retention and deletion</h2>
+      <p>Project records, source models and generated artifacts are retained to provide the service. We do not currently apply a published automatic retention schedule or provide self-service project deletion. Contact us to request deletion or ask about your data; requests require ownership verification and manual review. Removing a sign-in account alone does not automatically remove its stored project files. Copies already made by share recipients cannot be recalled by Tri Labs.</p>
+      <h2>Your choices</h2>
+      <p>You can choose what to upload, whether to distribute a share link, and when to sign out. Contact us about account access, correction or deletion requests. Clearing browser storage can remove legacy edit-token access; it does not delete cloud projects.</p>
+      <h2>Contact</h2>
+      <!-- Contact email is a public setting; update in both legal pages. -->
+      <p>For privacy questions and data requests, email <a href="mailto:kts.nguyentri@gmail.com">kts.nguyentri@gmail.com</a>.</p>
+      <h2>Changes to this policy</h2>
+      <p>We may update this policy as the service changes. The current version and its effective date will be published on this page.</p>
+    </main>
+    <footer class="legal-footer"><a href="/">Tri Labs</a><a href="/privacy.html" aria-current="page">Privacy</a><a href="/terms.html">Terms</a></footer>
+  </body>
+</html>

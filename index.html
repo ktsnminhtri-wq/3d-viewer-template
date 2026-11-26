@@ -2,6 +2,7 @@
 <html lang="vi">
   <head>
     <meta charset="UTF-8" />
+    <script src="./spatial-theme.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#e7e7e5" />
     <meta
@@ -18,9 +19,13 @@
     <script type="module" src="./app.js"></script>
     <script src="./instancing-camera.js" defer></script>
     <script type="module" src="./sketch-controller.js?v=sprint07"></script>
+  <script type="module" src="./measure-controller.js"></script>
+    <script type="module" src="./section-controller.js"></script>
+  <link rel="stylesheet" href="./spatial-ui.css">
   </head>
   <body>
     <main class="viewer-shell" id="viewerShell">
+      <nav class="viewer-topbar" aria-label="Workspace"><a class="viewer-home" href="./cloud.html">← <span>Tri Labs</span></a><div data-theme-switch></div></nav>
       <model-viewer
         id="modelViewer"
         data-default-model="./model.glb"

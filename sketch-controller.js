@@ -1,4 +1,5 @@
 import * as THREE from "https://unpkg.com/three@0.174.0/build/three.module.js";
+import { initializeToolRail } from "./viewer-shell.js";
 import {
   REFERENCE_TYPES,
   createModelSurfaceId,
@@ -41,7 +42,9 @@ if (modelViewer && viewerShell) {
   canvas.setAttribute("aria-hidden", "true");
   viewerShell.append(canvas);
 
-  const debugPanel = document.createElement("aside");
+  const penDebugEnabled = new URLSearchParams(location.search).get("penDebug") === "1";
+  const debugPanel = penDebugEnabled ? document.createElement("aside") : null;
+  if (debugPanel) {
   debugPanel.className = "sketch-debug";
   debugPanel.setAttribute("aria-label", "Spatial sketch controls");
   debugPanel.innerHTML = `
@@ -83,6 +86,73 @@ if (modelViewer && viewerShell) {
     </label>
   `;
   viewerShell.append(debugPanel);
+  }
+
+  let penEnabled = true; // Preserve the existing stylus drawing default.
+  const toolRail = document.createElement("nav");
+  toolRail.className = "viewer-tool-rail";
+  toolRail.setAttribute("aria-label", "Công cụ mô hình");
+  toolRail.innerHTML = `
+    <button type="button" data-tool="pen" aria-label="Pen" aria-pressed="true" title="Pen — bật/tắt vẽ bằng bút stylus"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 16-1 4 4-1L19 8l-3-3Z M14 7l3 3"/></svg><span>Pen</span></button>
+    <button type="button" data-tool="plane" aria-label="Plane — Guide" aria-pressed="false" aria-expanded="false" aria-controls="planeControls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 14 9-8 9 4-9 8Z"/></svg><span>Plane</span></button>
+    <button type="button" disabled aria-label="Section — chưa khả dụng" title="Section — chưa khả dụng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5Z M2 12h20"/></svg><span>Section</span></button>
+  `;
+  viewerShell.append(toolRail);
+  initializeToolRail(toolRail);
+  const planeToolButton = toolRail.querySelector('[data-tool="plane"]');
+  const planeControls = document.createElement('section');
+  planeControls.id = 'planeControls';
+  planeControls.className = 'viewer-plane-controls';
+  planeControls.setAttribute('aria-label', 'Plane / Guide');
+  planeControls.hidden = true;
+  planeControls.innerHTML = `
+    <strong>Plane / Guide</strong>
+    <div class="plane-control-row" role="group" aria-label="Drawing support">
+      <button type="button" data-sketch-support="surface" aria-pressed="true">Model</button>
+      <button type="button" data-sketch-support="plane" aria-pressed="false">Guide</button>
+    </div>
+    <label class="plane-guide-picker">Guide <select aria-label="Active Guide" data-guide-picker><option value="">No Guide</option></select></label>
+    <button type="button" data-sketch-action="new-guide">New Guide</button>
+    <div class="plane-control-row" data-guide-menu hidden>
+      <button type="button" data-guide-source="face">From Face</button>
+      <button type="button" data-guide-source="draw">Draw Guide</button>
+    </div>
+    <p data-guide-instruction hidden></p>
+    <label class="plane-guide-offset" data-guide-offset hidden>Offset
+      <input type="range" min="-1" max="1" step="0.01" value="0" aria-label="Guide offset" /><output>0.000</output>
+    </label>
+    <div class="plane-control-row">
+      <button type="button" data-sketch-action="undo" disabled>Undo</button>
+      <button type="button" data-sketch-action="clear" disabled>Clear</button>
+    </div>
+    <small>Vẽ bằng stylus · Kéo để xoay</small>
+  `;
+  viewerShell.append(planeControls);
+  function closePlaneControls() {
+    if (activePenId !== null || guideSelectionPenId !== null) return;
+    planeControls.hidden = true;
+    planeToolButton.setAttribute('aria-pressed', 'false');
+    planeToolButton.setAttribute('aria-expanded', 'false');
+    setActiveDrawingSupport(activeDrawingSupport.type, activeDrawingSupport.id);
+  }
+  planeToolButton.addEventListener('click', () => {
+    if (activePenId !== null || guideSelectionPenId !== null) return;
+    if (!planeControls.hidden) { closePlaneControls(); return; }
+    planeControls.hidden = false;
+    planeToolButton.setAttribute('aria-pressed', 'true');
+    planeToolButton.setAttribute('aria-expanded', 'true');
+    guideSupportButton.click();
+  });
+  planeControls.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { closePlaneControls(); planeToolButton.focus(); }
+  });
+  const penToolButton = toolRail.querySelector("[data-tool=pen]");
+  penToolButton.addEventListener("click", () => {
+    if (activePenId !== null || guideSelectionPenId !== null) return;
+    closePlaneControls();
+    penEnabled = !penEnabled;
+    penToolButton.setAttribute("aria-pressed", String(penEnabled));
+  });
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -112,21 +182,56 @@ if (modelViewer && viewerShell) {
   });
 
   const debug = Object.fromEntries(
-    [...debugPanel.querySelectorAll("[data-sketch-debug]")]
+    [...(debugPanel?.querySelectorAll("[data-sketch-debug]") || [])]
       .map((element) => [element.dataset.sketchDebug, element]),
   );
-  const undoButton = debugPanel.querySelector('[data-sketch-action="undo"]');
-  const clearButton = debugPanel.querySelector('[data-sketch-action="clear"]');
-  const newGuideButton = debugPanel.querySelector('[data-sketch-action="new-guide"]');
-  const modelSupportButton = debugPanel.querySelector('[data-sketch-support="surface"]');
-  const guideSupportButton = debugPanel.querySelector('[data-sketch-support="plane"]');
-  const guideInstruction = debugPanel.querySelector("[data-guide-instruction]");
-  const guideMenu = debugPanel.querySelector("[data-guide-menu]");
-  const fromFaceButton = debugPanel.querySelector('[data-guide-source="face"]');
-  const drawGuideButton = debugPanel.querySelector('[data-guide-source="draw"]');
-  const offsetControl = debugPanel.querySelector("[data-guide-offset]");
-  const offsetSlider = offsetControl.querySelector('input[type="range"]');
-  const offsetOutput = offsetControl.querySelector("output");
+  const undoButton = planeControls.querySelector('[data-sketch-action="undo"]');
+  const clearButton = planeControls.querySelector('[data-sketch-action="clear"]');
+  const newGuideButton = planeControls.querySelector('[data-sketch-action="new-guide"]');
+  const modelSupportButton = planeControls.querySelector('[data-sketch-support="surface"]');
+  const guideSupportButton = planeControls.querySelector('[data-sketch-support="plane"]');
+  const guideInstruction = planeControls.querySelector("[data-guide-instruction]");
+  const guideMenu = planeControls.querySelector("[data-guide-menu]");
+  const fromFaceButton = planeControls.querySelector('[data-guide-source="face"]');
+  const drawGuideButton = planeControls.querySelector('[data-guide-source="draw"]');
+  const offsetControl = planeControls.querySelector("[data-guide-offset]");
+  const offsetSlider = offsetControl?.querySelector('input[type="range"]');
+  const offsetOutput = offsetControl?.querySelector("output");
+  const guidePicker = planeControls.querySelector('[data-guide-picker]');
+  // Debug controls delegate to the same production controls and state.
+  debugPanel?.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    for (const key of ['sketchAction', 'sketchSupport', 'guideSource']) {
+      if (!button.dataset[key]) continue;
+      const counterpart = [...planeControls.querySelectorAll('button')].find(candidate => candidate.dataset[key] === button.dataset[key]);
+      counterpart?.click();
+    }
+  });
+  debugPanel?.querySelector('[data-guide-offset] input')?.addEventListener('input', event => {
+    offsetSlider.value = event.target.value;
+    offsetSlider.dispatchEvent(new Event('input'));
+  });
+  function syncGuideControls() {
+    if (!debugPanel) return;
+    for (const selector of ['[data-sketch-action="undo"]', '[data-sketch-action="clear"]', '[data-sketch-support="surface"]', '[data-sketch-support="plane"]', '[data-guide-menu]', '[data-guide-instruction]', '[data-guide-offset]', '[data-guide-offset] input', '[data-guide-offset] output']) {
+      const source = planeControls.querySelector(selector), destination = debugPanel.querySelector(selector);
+      destination.hidden = source.hidden;
+      if ('disabled' in source) destination.disabled = source.disabled;
+      if (source.hasAttribute('aria-pressed')) destination.setAttribute('aria-pressed', source.getAttribute('aria-pressed'));
+      if (source.matches('input')) for (const key of ['min', 'max', 'step', 'value']) destination[key] = source[key];
+      if (source.matches('output')) destination.value = source.value;
+      if (source.matches('[data-guide-instruction]')) destination.textContent = source.textContent;
+    }
+  }
+  guidePicker.addEventListener('change', () => {
+    const plane = references.getTracePlane(guidePicker.value);
+    if (!plane) return;
+    activeTracePlaneId = plane.id;
+    if (!plane.visible) references.updateTracePlane(plane.id, { visible: true });
+    configureOffsetSlider();
+    setActiveDrawingSupport(REFERENCE_TYPES.PLANE, plane.id);
+  });
 
   const strokes = [];
   const strokeRenderStates = new Map();
@@ -258,7 +363,7 @@ if (modelViewer && viewerShell) {
   const occlusionCameraPoint = new THREE.Vector3();
   const occlusionHitPoint = new THREE.Vector3();
   const tracePlaneOffsets = new Map();
-  const constraintHint = debugPanel.querySelector("[data-constraint-hint]");
+  const constraintHint = debugPanel?.querySelector("[data-constraint-hint]");
   const suppressedTouchIds = new Set();
   const touchTapCandidates = new Map();
   const penRawHistory = [];
@@ -289,7 +394,7 @@ if (modelViewer && viewerShell) {
     activeDrawingSupport.id = id;
     guideSelectionPending = false;
     pendingGuideSourceType = null;
-    guideMenu.hidden = true;
+    if (guideMenu) guideMenu.hidden = true;
     updateDrawingSupportUI();
     return true;
   }
@@ -299,38 +404,51 @@ if (modelViewer && viewerShell) {
       clearTimeout(transientMessageTimer);
       transientMessageTimer = null;
     }
-    guideInstruction.textContent = message;
-    guideInstruction.hidden = false;
+    if (guideInstruction) guideInstruction.textContent = message;
+    if (guideInstruction) guideInstruction.hidden = false;
+    syncGuideControls();
     if (!transient) return;
     transientMessageTimer = setTimeout(() => {
-      if (!guideSelectionPending) guideInstruction.hidden = true;
+      if (!guideSelectionPending && guideInstruction) guideInstruction.hidden = true;
+      syncGuideControls();
       transientMessageTimer = null;
     }, 1400);
   }
 
   function updateDrawingSupportUI() {
     const guideActive = activeDrawingSupport.type === REFERENCE_TYPES.PLANE;
-    modelSupportButton.setAttribute("aria-pressed", String(!guideActive));
-    guideSupportButton.setAttribute("aria-pressed", String(guideActive));
-    guideInstruction.hidden = !guideSelectionPending;
-    offsetControl.hidden = !guideActive;
-
+    modelSupportButton?.setAttribute("aria-pressed", String(!guideActive));
+    guideSupportButton?.setAttribute("aria-pressed", String(guideActive));
+    if (guideInstruction) guideInstruction.hidden = !guideSelectionPending;
+    if (offsetControl) offsetControl.hidden = !guideActive;
+    const planes = references.listTracePlanes();
+    guidePicker.replaceChildren(...(planes.length ? planes.map((plane, index) => {
+      const option = document.createElement('option');
+      option.value = plane.id;
+      option.textContent = `Guide ${index + 1} · ${plane.sourceType === 'face' ? 'Face' : 'Draw'}`;
+      return option;
+    }) : [new Option('No Guide', '')]));
+    guidePicker.disabled = !planes.length;
+    guidePicker.value = activeTracePlaneId || '';
+    syncGuideControls();
     if (!guideActive) return;
     const state = tracePlaneOffsets.get(activeDrawingSupport.id);
     if (!state) return;
-    offsetSlider.value = String(state.offset);
-    offsetOutput.value = state.offset.toFixed(3);
+    if (offsetSlider) offsetSlider.value = String(state.offset);
+    if (offsetOutput) offsetOutput.value = state.offset.toFixed(3);
+    syncGuideControls();
   }
 
   function toggleGuideCreationMenu() {
     clearGuideDraft();
     guideSelectionPending = false;
     pendingGuideSourceType = null;
-    guideInstruction.hidden = true;
-    const opening = guideMenu.hidden;
-    guideMenu.hidden = !opening;
-    offsetControl.hidden = opening
+    if (guideInstruction) guideInstruction.hidden = true;
+    const opening = guideMenu?.hidden ?? true;
+    if (guideMenu) guideMenu.hidden = !opening;
+    if (offsetControl) offsetControl.hidden = opening
       || activeDrawingSupport.type !== REFERENCE_TYPES.PLANE;
+    syncGuideControls();
   }
 
   function beginGuideSelection(sourceType) {
@@ -338,11 +456,12 @@ if (modelViewer && viewerShell) {
     clearGuideDraft();
     guideSelectionPending = true;
     pendingGuideSourceType = sourceType;
-    guideMenu.hidden = true;
+    if (guideMenu) guideMenu.hidden = true;
     showGuideMessage(sourceType === "draw"
       ? "Start on model · Draw one line"
       : "Tap a surface · From Face");
-    offsetControl.hidden = true;
+    if (offsetControl) offsetControl.hidden = true;
+    syncGuideControls();
   }
 
   function guideSize() {
@@ -350,10 +469,12 @@ if (modelViewer && viewerShell) {
   }
 
   function configureOffsetSlider() {
+    if (!offsetSlider) return;
     const limit = Math.max(modelDiagonal * 0.15, 0.01);
     offsetSlider.min = String(-limit);
     offsetSlider.max = String(limit);
     offsetSlider.step = String(Math.max(modelDiagonal / 1000, 0.001));
+    syncGuideControls();
   }
 
   function stablePlaneAxes(normalValue) {
@@ -659,17 +780,19 @@ if (modelViewer && viewerShell) {
         z: state.baseOrigin.z + plane.normal.z * offset,
       },
     });
-    offsetOutput.value = offset.toFixed(3);
+    if (offsetOutput) offsetOutput.value = offset.toFixed(3);
+    syncGuideControls();
   }
 
   function updateActionState() {
     const hasStrokes = strokes.length > 0;
-    undoButton.disabled = !hasStrokes;
-    clearButton.disabled = !hasStrokes;
+    if (undoButton) undoButton.disabled = !hasStrokes;
+    if (clearButton) clearButton.disabled = !hasStrokes;
+    syncGuideControls();
   }
 
   function updatePointCount() {
-    debug.pointCount.textContent = String(
+    if (debug.pointCount) debug.pointCount.textContent = String(
       activeStroke?.points.length ?? lastStrokePointCount,
     );
   }
@@ -677,7 +800,12 @@ if (modelViewer && viewerShell) {
   function updateSurfaceOffset() {
     const dimensions = modelViewer.getDimensions?.();
     if (!dimensions) return;
-    const diagonal = Math.hypot(dimensions.x, dimensions.y, dimensions.z);
+    // Instanced raw dimensions can be inflated. Reuse the deployed adapter's
+    // validated scale for existing Guide sizing/thresholds and overlay offset.
+    const bounds = window.__instancingCamera?.getBounds?.();
+    const diagonal = bounds?.source === 'metadata' && Number.isFinite(bounds.diagonal) && bounds.diagonal > 0
+      ? bounds.diagonal
+      : Math.hypot(dimensions.x, dimensions.y, dimensions.z);
     if (!Number.isFinite(diagonal) || diagonal <= 0) return;
 
     modelDiagonal = diagonal;
@@ -1203,8 +1331,8 @@ if (modelViewer && viewerShell) {
     renderer.setPixelRatio(overlayDpr);
     renderer.setSize(Math.max(1, rect.width), Math.max(1, rect.height), false);
     if (debug.qualityProfile) {
-      debug.qualityProfile.textContent = `${quality.mode} → ${quality.selectedProfile}`;
-      debug.overlayDpr.textContent = overlayDpr.toFixed(2);
+      if (debug.qualityProfile) debug.qualityProfile.textContent = `${quality.mode} → ${quality.selectedProfile}`;
+      if (debug.overlayDpr) debug.overlayDpr.textContent = overlayDpr.toFixed(2);
     }
     requestRender();
   }
@@ -1427,9 +1555,9 @@ if (modelViewer && viewerShell) {
   }
 
   function updateConstraintHint() {
-    constraintHint.hidden = !directionConstraint.active;
+    if (constraintHint) constraintHint.hidden = !directionConstraint.active;
     if (directionConstraint.active) {
-      constraintHint.textContent = constraintLabel(directionConstraint.axis);
+      if (constraintHint) constraintHint.textContent = constraintLabel(directionConstraint.axis);
     }
   }
 
@@ -1753,10 +1881,10 @@ if (modelViewer && viewerShell) {
       : hitTest(sample);
     const pressure = Number(sample.pressure) || 0;
 
-    debug.pointerType.textContent = "pen";
-    debug.hit.textContent = hit ? "yes" : "no";
-    debug.pressure.textContent = pressure.toFixed(3);
-    debug.xyz.textContent = hit
+    if (debug.pointerType) debug.pointerType.textContent = "pen";
+    if (debug.hit) debug.hit.textContent = hit ? "yes" : "no";
+    if (debug.pressure) debug.pressure.textContent = pressure.toFixed(3);
+    if (debug.xyz) debug.xyz.textContent = hit
       ? `${hit.position.x.toFixed(3)}, ${hit.position.y.toFixed(3)}, ${hit.position.z.toFixed(3)}`
       : "—";
 
@@ -1794,10 +1922,10 @@ if (modelViewer && viewerShell) {
   function selectGuideSurface(event) {
     const hit = hitTest(event);
     const pressure = Number(event.pressure) || 0;
-    debug.pointerType.textContent = "pen";
-    debug.hit.textContent = hit ? "yes" : "no";
-    debug.pressure.textContent = pressure.toFixed(3);
-    debug.xyz.textContent = hit
+    if (debug.pointerType) debug.pointerType.textContent = "pen";
+    if (debug.hit) debug.hit.textContent = hit ? "yes" : "no";
+    if (debug.pressure) debug.pressure.textContent = pressure.toFixed(3);
+    if (debug.xyz) debug.xyz.textContent = hit
       ? `${hit.position.x.toFixed(3)}, ${hit.position.y.toFixed(3)}, ${hit.position.z.toFixed(3)}`
       : "—";
     if (hit) createFaceGuideFromHit(hit);
@@ -1904,7 +2032,7 @@ if (modelViewer && viewerShell) {
     releaseDirectionConstraint();
     activePenId = event.pointerId;
     activeStroke = createActiveStroke();
-    debug.penActive.textContent = "yes";
+    if (debug.penActive) debug.penActive.textContent = "yes";
     lastStrokePointCount = 0;
     updatePointCount();
 
@@ -1940,7 +2068,7 @@ if (modelViewer && viewerShell) {
     });
     if (resumeAutoRotate) modelViewer.setAttribute("auto-rotate", "");
     resumeAutoRotate = false;
-    debug.penActive.textContent = "no";
+    if (debug.penActive) debug.penActive.textContent = "no";
     updatePointCount();
     updateActionState();
     markOcclusionDirty({ immediate: true });
@@ -1948,16 +2076,11 @@ if (modelViewer && viewerShell) {
   }
 
   function onPointerDown(event) {
-    debug.pointerType.textContent = event.pointerType || "unknown";
-    if (event.pointerType === "touch") {
-      onTouchPointerDown(event);
-      return;
-    }
-    if (event.pointerType !== "pen") return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-
-    if (guideSelectionPending) {
+    if (debug.pointerType) debug.pointerType.textContent = event.pointerType || "unknown";
+    if (guideSelectionPending && activePenId === null && guideSelectionPenId === null
+      && ['mouse', 'touch', 'pen'].includes(event.pointerType) && event.button === 0) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
       guideSelectionPenId = event.pointerId;
       try {
         modelViewer.setPointerCapture(event.pointerId);
@@ -1971,18 +2094,23 @@ if (modelViewer && viewerShell) {
       }
       return;
     }
-
+    if (guideSelectionPenId !== null) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (event.pointerType === "touch") {
+      onTouchPointerDown(event);
+      return;
+    }
+    if (event.pointerType !== "pen" || !penEnabled) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
     beginPenStroke(event);
   }
 
   function onPointerMove(event) {
-    debug.pointerType.textContent = event.pointerType || "unknown";
-    if (event.pointerType === "touch") {
-      onTouchPointerMove(event);
-      return;
-    }
-    if (event.pointerType !== "pen") return;
-
+    if (debug.pointerType) debug.pointerType.textContent = event.pointerType || "unknown";
     if (event.pointerId === guideSelectionPenId) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1991,7 +2119,11 @@ if (modelViewer && viewerShell) {
       }
       return;
     }
-
+    if (event.pointerType === "touch") {
+      onTouchPointerMove(event);
+      return;
+    }
+    if (event.pointerType !== "pen" || !penEnabled) return;
     const isDrawing = event.pointerId === activePenId;
     if (isDrawing) {
       event.preventDefault();
@@ -2004,10 +2136,6 @@ if (modelViewer && viewerShell) {
   }
 
   function onPointerEnd(event) {
-    if (event.pointerType === "touch") {
-      onTouchPointerEnd(event);
-      return;
-    }
     if (event.pointerId === guideSelectionPenId) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -2022,13 +2150,17 @@ if (modelViewer && viewerShell) {
       guideSelectionPenId = null;
       return;
     }
+    if (event.pointerType === "touch") {
+      onTouchPointerEnd(event);
+      return;
+    }
     if (event.pointerType !== "pen" || event.pointerId !== activePenId) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     finishPenStroke(event);
   }
 
-  undoButton.addEventListener("click", () => {
+  undoButton?.addEventListener("click", () => {
     const stroke = strokes.pop();
     if (stroke) disposeStroke(stroke);
     if (!strokes.some((candidate) => candidate.referenceType === REFERENCE_TYPES.SURFACE)) {
@@ -2041,7 +2173,7 @@ if (modelViewer && viewerShell) {
     requestRender();
   });
 
-  clearButton.addEventListener("click", () => {
+  clearButton?.addEventListener("click", () => {
     for (const stroke of strokes) disposeStroke(stroke);
     strokes.length = 0;
     clearOcclusionTimers();
@@ -2057,22 +2189,22 @@ if (modelViewer && viewerShell) {
     if (resumeAutoRotate) modelViewer.setAttribute("auto-rotate", "");
     resumeAutoRotate = false;
     lastStrokePointCount = 0;
-    debug.penActive.textContent = "no";
-    debug.hit.textContent = "no";
-    debug.xyz.textContent = "—";
+    if (debug.penActive) debug.penActive.textContent = "no";
+    if (debug.hit) debug.hit.textContent = "no";
+    if (debug.xyz) debug.xyz.textContent = "—";
     updatePointCount();
     updateActionState();
     requestRender();
   });
 
-  modelSupportButton.addEventListener("click", () => {
+  modelSupportButton?.addEventListener("click", () => {
     setActiveDrawingSupport(
       REFERENCE_TYPES.SURFACE,
       primaryModelSurfaceId,
     );
   });
 
-  guideSupportButton.addEventListener("click", () => {
+  guideSupportButton?.addEventListener("click", () => {
     if (!activeTracePlaneId) {
       toggleGuideCreationMenu();
       return;
@@ -2084,10 +2216,10 @@ if (modelViewer && viewerShell) {
     setActiveDrawingSupport(REFERENCE_TYPES.PLANE, activeTracePlaneId);
   });
 
-  newGuideButton.addEventListener("click", toggleGuideCreationMenu);
-  fromFaceButton.addEventListener("click", () => beginGuideSelection("face"));
-  drawGuideButton.addEventListener("click", () => beginGuideSelection("draw"));
-  offsetSlider.addEventListener("input", () => {
+  newGuideButton?.addEventListener("click", toggleGuideCreationMenu);
+  fromFaceButton?.addEventListener("click", () => beginGuideSelection("face"));
+  drawGuideButton?.addEventListener("click", () => beginGuideSelection("draw"));
+  offsetSlider?.addEventListener("input", () => {
     setActiveGuideOffset(offsetSlider.value);
   });
 
@@ -2112,6 +2244,7 @@ if (modelViewer && viewerShell) {
       addLocalSprint07Checks();
     });
   });
+  window.addEventListener('viewer-canonical-bounds', updateSurfaceOffset);
 
   const resizeObserver = new ResizeObserver(resizeRenderer);
   resizeObserver.observe(viewerShell);
@@ -2183,7 +2316,7 @@ if (modelViewer && viewerShell) {
     },
     resetPerformanceMetrics,
     addBenchmarkStrokes: addBenchmarkSurfaceStrokes,
-    clearStrokes: () => clearButton.click(),
+    clearStrokes: () => clearButton?.click(),
   });
 
   // Keep the previous inspection name for compatibility with Sprint 01B tests.
